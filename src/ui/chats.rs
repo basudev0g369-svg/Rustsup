@@ -25,7 +25,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .show_separator_line(false)
         .frame(
             Frame::new()
-                .fill(palette.sidebar())
+                .fill(app.settings.style.panel_fill(palette.sidebar()))
                 .inner_margin(Margin::ZERO),
         );
     let response = panel.show(ui, |ui| {

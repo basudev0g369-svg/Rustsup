@@ -344,6 +344,7 @@ fn run() -> eframe::Result<()> {
         icon: Some("zapfast".into()),
     });
     let (mut settings, settings_loaded) = settings::Settings::load_checked(&dirs.settings_file());
+    zapfast::emoji::use_discord(settings.style.discord_emoji);
     // Before anything imports a sound: follow a moved state folder and delete
     // the copies no setting names. Files of the person's own, saved by
     // releases before these copies, are copied later, off this path. A

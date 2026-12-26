@@ -10,7 +10,7 @@ use crate::model::{ComposedPreview, LinkPreview};
 
 const USER_AGENT: &str = concat!("ZapFast/", env!("CARGO_PKG_VERSION"));
 /// Page and picture together.
-const TOTAL_TIME: Duration = Duration::from_secs(5);
+const TOTAL_TIME: Duration = Duration::from_secs(10);
 /// The end of `TOTAL_TIME` kept for parsing the page, a head of at most
 /// `MAX_PAGE` bytes, after reading stops.
 const PARSE_TIME: Duration = Duration::from_millis(500);

@@ -410,6 +410,133 @@ fn theme_status(locale: Locale, status: fastframe_theme::Status) -> Text {
 }
 
 /// Every settings section, in page order, with the rows this setup offers.
+/// Background, glow, send animation and the other look options.
+fn customize(locale: Locale) -> Section {
+    use crate::style::{Ambient, SendMotion, Style};
+
+    let mut section = Section::new(translated(locale, "Customize"));
+    let none = Text::default;
+
+    section.toggle(translated(locale, "Gradient background"), none(), |s| {
+        &mut s.style.gradient
+    });
+    for (title, field) in [
+        (
+            "Gradient start",
+            (|s| &mut s.gradient_from) as fn(&mut Style) -> &mut [u8; 3],
+        ),
+        ("Gradient end", |s| &mut s.gradient_to),
+        ("Glow colour", |s| &mut s.glow_color),
+    ] {
+        section.row(translated(locale, title), none(), move |ui, app| {
+            if ui
+                .color_edit_button_srgb(field(&mut app.settings.style))
+                .changed()
+            {
+                app.actions.push(Action::SettingsChanged);
+            }
+        });
+    }
+    for (title, range, field) in [
+        (
+            "Gradient angle",
+            0.0..=360.0,
+            (|s| &mut s.gradient_angle) as fn(&mut Style) -> &mut f32,
+        ),
+        ("Image opacity", 0.0..=1.0, |s| &mut s.image_opacity),
+        ("Background dimming", 0.0..=1.0, |s| &mut s.dim),
+        ("Animation speed", 0.1..=4.0, |s| &mut s.ambient_speed),
+        ("Panel opacity", 0.2..=1.0, |s| &mut s.panel_opacity),
+        ("Bubble opacity", 0.2..=1.0, |s| &mut s.bubble_opacity),
+        ("Glow strength", 0.0..=1.0, |s| &mut s.glow_strength),
+        ("Send animation seconds", 0.08..=1.0, |s| {
+            &mut s.send_seconds
+        }),
+    ] {
+        section.row(translated(locale, title), none(), move |ui, app| {
+            let value = field(&mut app.settings.style);
+            if ui.add(egui::Slider::new(value, range)).changed() {
+                app.actions.push(Action::SettingsChanged);
+            }
+        });
+    }
+    section.row(
+        translated(locale, "Background animation"),
+        none(),
+        |ui, app| {
+            let mut changed = false;
+            ui.horizontal_wrapped(|ui| {
+                for (value, label) in [
+                    (Ambient::None, "None"),
+                    (Ambient::Drift, "Drift"),
+                    (Ambient::Bubbles, "Bubbles"),
+                    (Ambient::Snow, "Snow"),
+                    (Ambient::Stars, "Stars"),
+                ] {
+                    changed |= ui
+                        .selectable_value(&mut app.settings.style.ambient, value, label)
+                        .changed();
+                }
+            });
+            if changed {
+                app.actions.push(Action::SettingsChanged);
+            }
+        },
+    );
+    section.row(translated(locale, "Send animation"), none(), |ui, app| {
+        let mut changed = false;
+        ui.horizontal_wrapped(|ui| {
+            for (value, label) in [
+                (SendMotion::None, "None"),
+                (SendMotion::Slide, "Slide"),
+                (SendMotion::Pop, "Pop"),
+                (SendMotion::Swoosh, "Swoosh"),
+            ] {
+                changed |= ui
+                    .selectable_value(&mut app.settings.style.send_motion, value, label)
+                    .changed();
+            }
+        });
+        if changed {
+            app.actions.push(Action::SettingsChanged);
+        }
+    });
+    section.toggle(
+        translated(locale, "Background behind the side panels"),
+        none(),
+        |s| &mut s.style.behind_sidebar,
+    );
+    section.toggle(translated(locale, "Glowing sender names"), none(), |s| {
+        &mut s.style.name_glow
+    });
+    section.toggle(translated(locale, "Own glow colour"), none(), |s| {
+        &mut s.style.glow_custom
+    });
+    section.toggle(translated(locale, "Pulsing glow"), none(), |s| {
+        &mut s.style.glow_pulse
+    });
+    section.toggle(
+        translated(locale, "Viewer controls at the bottom"),
+        none(),
+        |s| &mut s.style.viewer_controls_bottom,
+    );
+    section.toggle(translated(locale, "Large link banners"), none(), |s| {
+        &mut s.style.large_link_banners
+    });
+    section.toggle(
+        translated(locale, "Discord emoji"),
+        translated(locale, "Restart ZapFast to apply."),
+        |s| &mut s.style.discord_emoji,
+    );
+    section.row(translated(locale, "Reset look"), none(), |ui, app| {
+        if ui.button("Reset").clicked() {
+            app.settings.style = Style::default();
+            app.actions.push(Action::SettingsChanged);
+        }
+    });
+    section
+}
+
 fn sections(app: &App) -> Vec<Section> {
     let locale = app.locale;
     let palette = app.palette;
@@ -1025,6 +1152,7 @@ fn sections(app: &App) -> Vec<Section> {
 
     vec![
         appearance,
+        customize(app.locale),
         chats,
         notifications,
         devices,

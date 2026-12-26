@@ -37,6 +37,7 @@ pub struct Look {
     pub doodles: bool,
     /// A decoded image of the reader's, which wins over colour and doodles.
     pub image: Option<Ready>,
+    pub style: crate::style::Style,
 }
 
 /// Paint the wallpaper over the conversation panel.
@@ -50,14 +51,23 @@ pub fn paint(ui: &egui::Ui, look: &Look) {
 pub fn paint_rect(ui: &egui::Ui, rect: Rect, look: &Look) {
     let painter = ui.painter().with_clip_rect(rect);
     painter.rect_filled(rect, 0.0, look.color);
+    if look.style.gradient {
+        look.style.paint_gradient(ui.ctx(), &painter, rect);
+    }
+    paint_pattern(ui, &painter, rect, look);
+    look.style.paint_over(ui.ctx(), &painter, rect);
+}
 
+/// The reader's image, or else the doodles.
+fn paint_pattern(ui: &egui::Ui, painter: &egui::Painter, rect: Rect, look: &Look) {
     match &look.image {
         Some(image) => {
             // Without a texture the image is being decoded again for this
             // window: the colour stands in for a moment.
             if let Some(texture) = image_texture(ui.ctx(), image) {
                 let uv = cover_uv(texture.resolution_vec2(), rect.size());
-                painter.image(texture.id(), rect, uv, Color32::WHITE);
+                let alpha = (look.style.image_opacity.clamp(0.0, 1.0) * 255.0) as u8;
+                painter.image(texture.id(), rect, uv, Color32::from_white_alpha(alpha));
             }
             return;
         }

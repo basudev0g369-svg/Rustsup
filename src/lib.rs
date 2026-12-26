@@ -57,6 +57,7 @@ pub mod single_instance;
 pub mod sounds;
 pub mod sticker_meta;
 pub mod sticker_search;
+pub mod style;
 pub mod target;
 pub mod theme;
 pub mod timestretch;

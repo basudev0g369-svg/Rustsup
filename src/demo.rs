@@ -20063,6 +20063,8 @@ mod tests {
             out
         }
         let mut app = app();
+        // The pointer positions below assume the header along the top.
+        app.settings.style.viewer_controls_bottom = false;
         let ctx = egui::Context::default();
         app.attach(&ctx);
         apply_flags(&mut app, Some("preview"));

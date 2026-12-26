@@ -66,7 +66,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if reviewing_attachments(app, &chat) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.surface);
-    } else {
+    } else if !super::background_behind_panels(app) {
         wallpaper::paint(ui, &app.wallpaper());
     }
     // On a vibrant window the messages scroll on under the header, as in
@@ -2898,6 +2898,7 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
+    style: crate::style::Style,
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
@@ -3385,6 +3386,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     let list_label =
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
+        style: app.settings.style,
         palette,
         locale: app.locale,
         chat,
@@ -4030,6 +4032,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 let band = selection.as_ref().map(|_| {
                                     (ui.painter().add(egui::Shape::Noop), ui.cursor().top())
                                 });
+                                let first_shape = ui.painter().add(egui::Shape::Noop);
                                 let response = if selection.is_some() {
                                     ui.horizontal_top(|ui| {
                                         ui.add_space(SELECT_GUTTER);
@@ -4064,6 +4067,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         &mut actions,
                                     )
                                 };
+                                animate_send(ui, &view, message, first_shape);
                                 if keep_place.as_deref() == Some(message.id.as_str())
                                     && let Some(rect) = ui.ctx().data(|data| {
                                         data.get_temp::<egui::Rect>(
@@ -6357,6 +6361,7 @@ fn bubble_frame(
     } else {
         palette.bubble_in
     };
+    let fill = view.style.bubble_fill(fill);
     // Register the bubble from its previous rect before its contents so inner
     // links, quotes, and attachments win clicks. The bubble handles right-click.
     let bubble_id = bubble_id(&view.chat.id, &message.id);
@@ -6388,12 +6393,18 @@ fn bubble_frame(
         ui.spacing_mut().item_spacing.y = 4.0;
         if show_sender && view.chat.is_group() {
             let name = (view.names_or)(&message.sender, message.sender_name.as_deref());
-            let response = widgets::rich_text(
-                ui,
-                &name,
-                theme::semibold(13.0),
-                palette.sender(crate::util::hue(&message.sender)),
-            );
+            let color = palette.sender(crate::util::hue(&message.sender));
+            let halo = view
+                .style
+                .name_glow
+                .then(|| ui.painter().add(egui::Shape::Noop));
+            let response = widgets::rich_text(ui, &name, theme::semibold(13.0), color);
+            if let Some(halo) = halo {
+                let shape =
+                    view.style
+                        .glow(ui, &name, theme::semibold(13.0), color, response.rect.min);
+                ui.painter().set(halo, shape);
+            }
             let response = ui
                 .interact(
                     response.rect,
@@ -8334,6 +8345,7 @@ pub(crate) fn list_menu(
     let avatars = HashMap::new();
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
+        style: app.settings.style,
         palette: app.palette,
         locale: app.locale,
         chat,
@@ -11442,6 +11454,47 @@ fn document_row(
 }
 
 /// Link preview with image, title, and description.
+/// Moves a message just sent from here into place. The time it first showed
+/// is remembered, so scrolling back to it does not play it again.
+fn animate_send(
+    ui: &mut egui::Ui,
+    view: &View<'_>,
+    message: &Message,
+    first_shape: egui::layers::ShapeIdx,
+) {
+    if !message.from_me || view.now - message.timestamp > 4 {
+        return;
+    }
+    let id = bubble_id(&view.chat.id, &message.id);
+    let now = ui.input(|input| input.time);
+    let since = ui
+        .ctx()
+        .data_mut(|data| *data.get_temp_mut_or(id.with("sent-at"), now));
+    let Some(bubble) = ui.ctx().data(|data| data.get_temp::<Rect>(id.with("rect"))) else {
+        return;
+    };
+    let Some(transform) = view.style.send_transform((now - since) as f32, bubble) else {
+        return;
+    };
+    let end = ui.painter().add(egui::Shape::Noop);
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|graphics| {
+        graphics
+            .entry(layer)
+            .transform_range(first_shape, end, transform)
+    });
+    ui.ctx().request_repaint();
+}
+
+/// Whether a link's picture is wide and large enough to head its card.
+fn is_banner(bytes: &[u8]) -> bool {
+    image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()
+        .and_then(|reader| reader.into_dimensions().ok())
+        .is_some_and(|(width, height)| width >= 200 && width * 5 >= height * 7)
+}
+
 fn preview_card(
     ui: &mut egui::Ui,
     view: &View<'_>,
@@ -11463,7 +11516,22 @@ fn preview_card(
             // Include margins in the settled card width.
             let card_width = (width - 16.0).max(0.0);
             ui.set_width(card_width);
-            preview_layout(ui, &palette, preview, thumbnail, card_width);
+            let banner =
+                thumbnail.filter(|(_, _, bytes)| view.style.large_link_banners && is_banner(bytes));
+            if let Some((chat, id, bytes)) = banner {
+                let uri = thumbnail_uri(ui.ctx(), chat, id, bytes);
+                let size = vec2(card_width, (card_width * 9.0 / 16.0).round());
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                if ui.is_rect_visible(rect) {
+                    egui::Image::new(uri)
+                        .maintain_aspect_ratio(false)
+                        .corner_radius(6.0)
+                        .paint_at(ui, rect);
+                }
+                preview_layout(ui, &palette, preview, None, card_width);
+            } else {
+                preview_layout(ui, &palette, preview, thumbnail, card_width);
+            }
         })
         .response;
     ui.ctx().data_mut(|data| {
@@ -14818,6 +14886,7 @@ END:VCARD"
             let mut shapes = Vec::new();
             with_still_view(|view| {
                 let view = View {
+                    style: Default::default(),
                     auto_download: false,
                     ..*view
                 };
@@ -16194,6 +16263,7 @@ END:VCARD"
         let avatars = HashMap::new();
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
+            style: Default::default(),
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
@@ -17209,6 +17279,7 @@ mod reaction_tests {
         let keyboard_navigation = std::cell::Cell::new(false);
         let pins = pinned.then(|| HashSet::from([msg.id.clone()]));
         let view = View {
+            style: Default::default(),
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,

@@ -1,0 +1,283 @@
+//! The fork's look options: background, translucent panels, glowing sender
+//! names and the animation of a message being sent.
+
+use egui::{Color32, Mesh, Rect, Shape, pos2, vec2};
+use serde::{Deserialize, Serialize};
+
+/// What moves over the chat background.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ambient {
+    #[default]
+    None,
+    /// The gradient slowly turns.
+    Drift,
+    Bubbles,
+    Snow,
+    Stars,
+}
+
+/// How your own new message arrives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SendMotion {
+    None,
+    #[default]
+    Slide,
+    Pop,
+    Swoosh,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Style {
+    pub gradient: bool,
+    pub gradient_from: [u8; 3],
+    pub gradient_to: [u8; 3],
+    /// Degrees; 0 runs left to right, 90 top to bottom.
+    pub gradient_angle: f32,
+    pub image_opacity: f32,
+    /// How much black lies over the background, for readable text.
+    pub dim: f32,
+    pub ambient: Ambient,
+    pub ambient_speed: f32,
+    /// One background across the chat list, rail and conversation.
+    pub behind_sidebar: bool,
+    pub panel_opacity: f32,
+    pub bubble_opacity: f32,
+    pub name_glow: bool,
+    pub glow_strength: f32,
+    /// The sender's own colour unless `glow_custom`.
+    pub glow_custom: bool,
+    pub glow_color: [u8; 3],
+    pub glow_pulse: bool,
+    pub send_motion: SendMotion,
+    pub send_seconds: f32,
+    pub viewer_controls_bottom: bool,
+    pub large_link_banners: bool,
+    /// Twemoji, the emoji Discord shows. Read once at startup.
+    pub discord_emoji: bool,
+}
+
+impl Default for Style {
+    fn default() -> Self {
+        Self {
+            gradient: false,
+            gradient_from: [32, 24, 72],
+            gradient_to: [16, 92, 110],
+            gradient_angle: 60.0,
+            image_opacity: 1.0,
+            dim: 0.0,
+            ambient: Ambient::None,
+            ambient_speed: 1.0,
+            behind_sidebar: false,
+            panel_opacity: 0.7,
+            bubble_opacity: 1.0,
+            name_glow: true,
+            glow_strength: 0.6,
+            glow_custom: false,
+            glow_color: [190, 120, 255],
+            glow_pulse: false,
+            send_motion: SendMotion::Slide,
+            send_seconds: 0.22,
+            viewer_controls_bottom: true,
+            large_link_banners: true,
+            discord_emoji: false,
+        }
+    }
+}
+
+fn rgb([r, g, b]: [u8; 3]) -> Color32 {
+    Color32::from_rgb(r, g, b)
+}
+
+fn unit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        1.0
+    }
+}
+
+impl Style {
+    /// A side panel's fill, see-through when the background runs behind it.
+    pub fn panel_fill(&self, color: Color32) -> Color32 {
+        if self.behind_sidebar {
+            color.gamma_multiply(unit(self.panel_opacity).max(0.2))
+        } else {
+            color
+        }
+    }
+
+    pub fn bubble_fill(&self, color: Color32) -> Color32 {
+        color.gamma_multiply(unit(self.bubble_opacity).max(0.2))
+    }
+
+    /// A time for moving effects, asking for the next frame while the
+    /// window has focus. Held still otherwise, to leave the processor idle.
+    fn clock(&self, ctx: &egui::Context) -> f32 {
+        if ctx.input(|input| input.focused) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        }
+        (ctx.input(|input| input.time) % 3600.0) as f32 * self.ambient_speed.clamp(0.1, 4.0)
+    }
+
+    pub fn paint_gradient(&self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+        let mut degrees = self.gradient_angle;
+        if self.ambient == Ambient::Drift {
+            degrees += self.clock(ctx) * 12.0;
+        }
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let direction = vec2(cos, sin);
+        let reach = (rect.width() * cos.abs() + rect.height() * sin.abs()).max(1.0);
+        let (from, to) = (rgb(self.gradient_from), rgb(self.gradient_to));
+        let mut mesh = Mesh::default();
+        for corner in [
+            rect.left_top(),
+            rect.right_top(),
+            rect.right_bottom(),
+            rect.left_bottom(),
+        ] {
+            let t = (corner - rect.center()).dot(direction) / reach + 0.5;
+            mesh.colored_vertex(corner, from.lerp_to_gamma(to, t.clamp(0.0, 1.0)));
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(Shape::mesh(mesh));
+    }
+
+    /// Dimming and particles, over the colour, gradient or image.
+    pub fn paint_over(&self, ctx: &egui::Context, painter: &egui::Painter, rect: Rect) {
+        if self.dim > 0.0 {
+            painter.rect_filled(
+                rect,
+                0.0,
+                Color32::from_black_alpha((unit(self.dim) * 220.0) as u8),
+            );
+        }
+        if matches!(self.ambient, Ambient::None | Ambient::Drift) {
+            return;
+        }
+        let time = self.clock(ctx);
+        // A fixed scatter: the same particle keeps its place between frames.
+        let scatter = |index: u32, salt: u32| {
+            let mixed = index
+                .wrapping_mul(2_654_435_761)
+                .wrapping_add(salt.wrapping_mul(40_503));
+            ((mixed >> 8) % 1000) as f32 / 1000.0
+        };
+        for index in 0..40u32 {
+            let (a, b, c) = (scatter(index, 1), scatter(index, 7), scatter(index, 13));
+            let travel = time * (0.02 + c * 0.04);
+            let x = rect.left() + a * rect.width();
+            match self.ambient {
+                Ambient::Bubbles => {
+                    let y = rect.bottom() - (b + travel).fract() * rect.height();
+                    painter.circle_filled(
+                        pos2(x + (time + a * 9.0).sin() * 8.0, y),
+                        3.0 + c * 14.0,
+                        Color32::from_white_alpha(14 + (c * 18.0) as u8),
+                    );
+                }
+                Ambient::Snow => {
+                    let y = rect.top() + (b + travel).fract() * rect.height();
+                    painter.circle_filled(
+                        pos2(x + (time * 0.7 + b * 9.0).sin() * 14.0, y),
+                        1.0 + c * 2.5,
+                        Color32::from_white_alpha(150),
+                    );
+                }
+                Ambient::Stars => {
+                    let glint = (time * (0.6 + c) + a * 20.0).sin() * 0.5 + 0.5;
+                    painter.circle_filled(
+                        pos2(x, rect.top() + b * rect.height()),
+                        0.8 + c * 1.6,
+                        Color32::from_white_alpha((glint * 190.0) as u8),
+                    );
+                }
+                Ambient::None | Ambient::Drift => {}
+            }
+        }
+    }
+
+    /// A soft halo in the shape of a name, to be drawn under the name itself.
+    pub fn glow(
+        &self,
+        ui: &egui::Ui,
+        name: &str,
+        font: egui::FontId,
+        sender: Color32,
+        at: egui::Pos2,
+    ) -> Shape {
+        let mut strength = unit(self.glow_strength);
+        if self.glow_pulse {
+            strength *= 0.65 + 0.35 * (self.clock(ui.ctx()) * 2.5).sin();
+        }
+        let color = if self.glow_custom {
+            rgb(self.glow_color)
+        } else {
+            sender
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(name.to_owned(), font, Color32::WHITE);
+        let mut halo = Vec::with_capacity(24);
+        for (radius, alpha) in [(1.0_f32, 0.22), (2.2, 0.11), (3.8, 0.055)] {
+            for step in 0..8 {
+                let angle = step as f32 * std::f32::consts::FRAC_PI_4;
+                let offset = vec2(angle.cos(), angle.sin()) * radius;
+                let mut shape = egui::epaint::TextShape::new(at + offset, galley.clone(), color);
+                shape.override_text_color = Some(color.gamma_multiply(alpha * strength));
+                halo.push(Shape::Text(shape));
+            }
+        }
+        Shape::Vec(halo)
+    }
+
+    /// Where a message of yours is, `age` seconds after it first showed.
+    pub fn send_transform(&self, age: f32, bubble: Rect) -> Option<egui::emath::TSTransform> {
+        let duration = self.send_seconds.clamp(0.08, 1.0);
+        if self.send_motion == SendMotion::None || age >= duration {
+            return None;
+        }
+        let t = (age / duration).clamp(0.0, 1.0);
+        let ease = 1.0 - (1.0 - t).powi(3);
+        let transform = match self.send_motion {
+            SendMotion::Slide => {
+                egui::emath::TSTransform::from_translation(vec2(0.0, (1.0 - ease) * 28.0))
+            }
+            SendMotion::Swoosh => egui::emath::TSTransform::from_translation(vec2(
+                (1.0 - ease) * 80.0,
+                (1.0 - ease) * 10.0,
+            )),
+            SendMotion::Pop => {
+                // Overshoots a little, growing from the bottom right corner.
+                let back = 1.0 + 2.7 * (t - 1.0).powi(3) + 1.7 * (t - 1.0).powi(2);
+                let scale = 0.7 + 0.3 * back;
+                let anchor = bubble.right_bottom().to_vec2();
+                egui::emath::TSTransform::new(anchor * (1.0 - scale), scale)
+            }
+            SendMotion::None => return None,
+        };
+        Some(transform)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_finished_send_leaves_the_message_in_place() {
+        let style = Style::default();
+        let bubble = Rect::from_min_size(pos2(0.0, 0.0), vec2(100.0, 40.0));
+        assert!(style.send_transform(0.0, bubble).is_some());
+        assert!(style.send_transform(5.0, bubble).is_none());
+    }
+
+    #[test]
+    fn older_settings_take_the_defaults() {
+        let style: Style = serde_json::from_str("{}").unwrap();
+        assert_eq!(style, Style::default());
+    }
+}

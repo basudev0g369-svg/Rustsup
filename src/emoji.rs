@@ -28,7 +28,12 @@ const BUNDLED_VERSION: emojis::EmojiVersion = emojis::EmojiVersion::new(18, 0);
 /// picture everywhere; one the `emojis` list knows before the font does
 /// would show as an empty box, so it is left out.
 pub fn offered(emoji: &emojis::Emoji) -> bool {
-    emoji.emoji_version() <= BUNDLED_VERSION
+    let newest = if discord() {
+        emojis::EmojiVersion::new(14, 0)
+    } else {
+        BUNDLED_VERSION
+    };
+    emoji.emoji_version() <= newest
 }
 
 /// Every emoji ZapFast offers, in the `emojis` list's order.
@@ -42,11 +47,28 @@ pub fn lookup(text: &str) -> Option<&'static emojis::Emoji> {
     emojis::get(text).filter(|emoji| offered(emoji))
 }
 
+/// Twemoji 14 (CC BY 4.0), the set Discord shows.
+const TWEMOJI: &[u8] = include_bytes!("../assets/fonts/TwemojiMozilla.ttf");
+
+static DISCORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Chooses Twemoji. Takes effect only before the first emoji is drawn.
+pub fn use_discord(wanted: bool) {
+    DISCORD.store(wanted, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn discord() -> bool {
+    DISCORD.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 fn setup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
+        let discord = discord();
         fastframe_emoji::EmojiSetup::default()
-            .bundled(BUNDLED)
+            // Discord's set stands alone, or the system's would come first.
+            .system(!discord)
+            .bundled(if discord { TWEMOJI } else { BUNDLED })
             .synchronous(cfg!(any(test, feature = "demo")))
             .install();
     });

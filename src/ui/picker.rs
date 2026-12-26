@@ -1212,6 +1212,23 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     if query != app.picker_search {
         app.picker_search = query.clone();
     }
+    ui.horizontal_wrapped(|ui| {
+        for (label, search) in [
+            ("Trending", ""),
+            ("Memes", "meme"),
+            ("Funny", "funny"),
+            ("Viral", "viral"),
+            ("Reactions", "reaction"),
+        ] {
+            if ui
+                .selectable_label(app.gif_query.trim() == search, label)
+                .clicked()
+            {
+                app.picker_search = search.to_owned();
+                app.actions.push(Action::SearchGifs(search.to_owned()));
+            }
+        }
+    });
     if submit && (query.trim() != app.gif_query.trim() || app.gif_error.is_some()) {
         if query.trim() == app.gif_query.trim() && app.gif_next_offset.is_some() {
             app.actions.push(Action::MoreGifs);

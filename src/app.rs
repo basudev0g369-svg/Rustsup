@@ -2787,6 +2787,7 @@ impl App {
             color = self.palette.vibrant_chat(color);
         }
         crate::wallpaper::Look {
+            style: self.settings.style,
             color,
             // Messages draws its conversations on a plain background.
             doodles: self.settings.show_wallpaper

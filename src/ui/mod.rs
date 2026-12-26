@@ -190,6 +190,10 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     }
     let crowded = app.info_visible()
         && ui.available_width() - list_width < pane::INFO_MIN + pane::INFO_CONVERSATION_MIN;
+    if background_behind_panels(app) {
+        // Painted first, so the panels and the conversation lie over it.
+        crate::wallpaper::paint_rect(ui, ui.max_rect(), &app.wallpaper());
+    }
     if macos_title_strip(app, ui.ctx()) {
         title_strip(app, ui);
     }
@@ -368,6 +372,11 @@ fn central_background(app: &App) -> egui::Color32 {
     }
 }
 
+/// Whether one background runs across the whole window.
+pub(crate) fn background_behind_panels(app: &App) -> bool {
+    app.settings.style.behind_sidebar && app.page == Page::Chats && !app.palette.vibrant()
+}
+
 fn central_frame(app: &App) -> Frame {
     let stroke = if app.page == Page::Wallpaper {
         let color = if app.palette.dark {
@@ -391,11 +400,13 @@ fn central_frame(app: &App) -> Frame {
         && !app.palette.vibrant()
         && background.a() == 255;
     Frame::new()
-        .fill(if conversation_covers_panel {
-            egui::Color32::TRANSPARENT
-        } else {
-            background
-        })
+        .fill(
+            if conversation_covers_panel || background_behind_panels(app) {
+                egui::Color32::TRANSPARENT
+            } else {
+                background
+            },
+        )
         .stroke(stroke)
 }
 
