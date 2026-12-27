@@ -2597,6 +2597,10 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
         .ctx()
         .data(|data| data.get_temp::<bool>(slide_copy_id()))
         .is_some();
+    if matches!(app.page, Page::Updates | Page::Calls | Page::Communities) {
+        compact_page(app, ui);
+        return;
+    }
     let to_top = !copy && std::mem::take(&mut app.scroll_chats_to_top);
     if !app.locked_folder_open() && app.secret_code_matched() {
         // As in the full list, the secret code reveals only the way in.
@@ -4320,4 +4324,70 @@ mod tests {
             );
         }
     }
+}
+
+/// The folded column on Updates, Calls and Communities: pictures only.
+fn compact_page(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    let entries: Vec<(String, String, Action)> = match app.page {
+        Page::Updates => {
+            let mut seen = std::collections::HashSet::new();
+            app.statuses
+                .iter()
+                .filter(|status| seen.insert(status.sender.clone()))
+                .map(|status| {
+                    let sender = status.sender.clone();
+                    let name = status.display_name();
+                    (sender.clone(), name, Action::OpenStatusSender(sender))
+                })
+                .collect()
+        }
+        Page::Calls => {
+            let mut seen = std::collections::HashSet::new();
+            app.call_log
+                .iter()
+                .filter(|call| {
+                    call.chat != crate::model::CALL_LINK_CHAT && seen.insert(call.chat.clone())
+                })
+                .map(|call| {
+                    let name = app
+                        .chats
+                        .iter()
+                        .find(|chat| chat.id == call.chat)
+                        .map(|chat| chat.name.clone())
+                        .unwrap_or_else(|| call.chat.clone());
+                    let open = Action::OpenChat(call.chat.clone());
+                    (call.chat.clone(), name, open)
+                })
+                .collect()
+        }
+        _ => app
+            .communities
+            .iter()
+            .map(|community| {
+                let open = Action::SelectCommunity(Some(community.id.clone()));
+                (community.id.clone(), community.name.clone(), open)
+            })
+            .collect(),
+    };
+    let mut chosen = None;
+    egui::ScrollArea::vertical()
+        .id_salt("page-rail")
+        .auto_shrink([false, false])
+        .min_scrolled_height(0.0)
+        .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                for (id, name, action) in entries {
+                    let picture = app.avatar(&id);
+                    let response =
+                        widgets::avatar(ui, &palette, &name, &id, 40.0, picture.as_deref())
+                            .interact(Sense::click())
+                            .on_hover_text(&name);
+                    if response.clicked() {
+                        chosen = Some(action);
+                    }
+                }
+            });
+        });
+    app.actions.extend(chosen);
 }

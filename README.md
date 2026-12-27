@@ -1,3 +1,49 @@
+# Rustsup
+
+Rustsup is basudev's fork of [ZapFast](https://github.com/crmne/zapfast) by
+Carmine Paolino, a native WhatsApp client written in Rust. It is unofficial and
+not affiliated with WhatsApp or Meta. Using an unofficial client carries a risk
+of your account being restricted.
+
+## What this fork adds
+
+- **Look:** gradients, wallpaper opacity and dimming, moving backgrounds,
+  frosted or liquid-style glass panels (blur, not refraction), bubble
+  roundness, tails, sticker outlines, glowing group names and send animations.
+  All of it is under **Settings → Open Customize**, with a live preview.
+- **Emoji:** system, Discord (Twemoji) or Fluent 3D, plus a kaomoji tab.
+  Changing the emoji set needs a restart.
+- **Stickers and GIFs:** GIPHY stickers and memes, animated stickers and GIFs
+  made from your pictures, and search as you type.
+- **Updates:** followed channels, statuses from the phone's history, and a
+  photo with a song (pick a picture and an `.m4a` file; up to 30 seconds).
+- **Other:** 12 or 24 hour clock, banner link pictures, and a new logo.
+
+## Build and install (Windows)
+
+1. Fork the repository and enable workflows in the **Actions** tab.
+2. Run **Build Windows app**.
+3. Download **Rustsup-installer** from the finished run and run
+   `Rustsup-Setup.exe`.
+
+GIF and sticker search needs a free [GIPHY](https://developers.giphy.com) key,
+entered in the app or stored as the `ZAPFAST_GIPHY_KEY` repository secret.
+
+## Privacy and limits
+
+- Sharper link pictures contact the linked website. YouTube pictures come from
+  YouTube. Turn large or sharp link pictures off in Customize.
+- The update check is off, so the original app does not replace this one.
+- An already linked device may not receive older statuses. Unlinking and
+  linking again may help.
+- The log records `first frame N ms after launch` to judge startup time.
+
+Licences for the bundled fonts are in `assets/fonts/`.
+
+---
+
+The original ZapFast README follows.
+
 <p align="center">
   <img src="docs/assets/images/logo.svg" alt="ZapFast logo" width="88" height="88">
 </p>

@@ -51,9 +51,19 @@ pub enum EmojiStyle {
     ThreeD,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Clock {
+    #[default]
+    Twelve,
+    TwentyFour,
+    System,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
+    pub clock: Clock,
     pub gradient: bool,
     pub gradient_from: [u8; 3],
     pub gradient_to: [u8; 3],
@@ -81,6 +91,11 @@ pub struct Style {
     /// The frame around a picture or video, in points.
     pub media_border: u8,
     pub large_link_banners: bool,
+    /// A tail on every message you send, not only the first of a run.
+    pub tail_every: bool,
+    pub sticker_outline: bool,
+    /// Fetches sharper link pictures from the linked website.
+    pub sharp_links: bool,
     /// Read once at startup.
     pub emoji: EmojiStyle,
 }
@@ -110,6 +125,10 @@ impl Default for Style {
             corner_radius: 16,
             media_border: 3,
             large_link_banners: true,
+            clock: Clock::Twelve,
+            tail_every: true,
+            sticker_outline: true,
+            sharp_links: true,
             emoji: EmojiStyle::System,
         }
     }

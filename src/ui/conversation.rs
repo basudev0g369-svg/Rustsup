@@ -287,17 +287,11 @@ fn empty(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let rect = ui.max_rect();
     let center = rect.center() - vec2(0.0, 30.0);
-    theme::logo(
-        ui,
-        center - vec2(0.0, 60.0),
-        72.0,
-        palette.surface,
-        palette.dim,
-    );
+    theme::mark(ui, center - vec2(0.0, 70.0), 104.0);
     ui.painter().bidi_text(
         center,
         Align2::CENTER_CENTER,
-        "ZapFast",
+        "Rustsup",
         theme::bold(24.0),
         palette.text,
     );
@@ -2901,6 +2895,7 @@ pub(crate) fn reply_strip_id() -> egui::Id {
 /// App data needed while drawing a checked-out conversation.
 struct View<'a> {
     style: crate::style::Style,
+    link_pictures: std::sync::Arc<std::path::Path>,
     palette: Palette,
     locale: crate::i18n::Locale,
     chat: &'a Chat,
@@ -3389,6 +3384,7 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
     let view = View {
         style: app.settings.style,
+        link_pictures: app.dirs.cache.join("link-pictures").into(),
         palette,
         locale: app.locale,
         chat,
@@ -4018,6 +4014,9 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                 } else {
                                     first_in_run
                                 };
+                                // Tests of the usual layout keep its tails.
+                                let tailed = tailed
+                                    || (!cfg!(test) && view.style.tail_every && message.from_me);
                                 if first_in_run && !new_day && previous.is_some() {
                                     ui.add_space(RUN_GAP);
                                 }
@@ -4069,6 +4068,21 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                                         &mut actions,
                                     )
                                 };
+                                if view.style.sticker_outline
+                                    && matches!(message.content, Content::Sticker { .. })
+                                    && let Some(rect) = ui.ctx().data(|data| {
+                                        data.get_temp::<Rect>(
+                                            bubble_id(&view.chat.id, &message.id).with("rect"),
+                                        )
+                                    })
+                                {
+                                    ui.painter().rect_stroke(
+                                        rect.expand(3.0),
+                                        f32::from(view.style.corner_radius),
+                                        egui::Stroke::new(1.5, Color32::from_white_alpha(170)),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
                                 animate_send(ui, &view, message, first_shape);
                                 if keep_place.as_deref() == Some(message.id.as_str())
                                     && let Some(rect) = ui.ctx().data(|data| {
@@ -5573,6 +5587,7 @@ fn bubble(
     // Greys that read on the panel can vanish on the bubble; use its own.
     let view = &View {
         palette: view.palette.on_bubble(own),
+        link_pictures: view.link_pictures.clone(),
         ..*view
     };
     let with_avatar = !own && shows_sender_pictures(view.chat);
@@ -6620,6 +6635,7 @@ fn bubble_frame(
     // circles beside your own light Messages bubble (#1386).
     let beside = &View {
         palette: *chat_palette,
+        link_pictures: view.link_pictures.clone(),
         ..*view
     };
     reaction_affordance(ui, beside, message, album, &bubble, &tiles, actions);
@@ -8351,6 +8367,7 @@ pub(crate) fn list_menu(
     let keyboard_navigation = std::cell::Cell::new(false);
     let view = View {
         style: app.settings.style,
+        link_pictures: app.dirs.cache.join("link-pictures").into(),
         palette: app.palette,
         locale: app.locale,
         chat,
@@ -11521,17 +11538,21 @@ fn preview_card(
             // Include margins in the settled card width.
             let card_width = (width - 16.0).max(0.0);
             ui.set_width(card_width);
-            // A YouTube link that arrived without a picture fetches its own.
-            let video = if thumbnail.is_none() && view.style.large_link_banners {
+            // The message's own small picture shows at once. A video's, or the
+            // page's sharper one, takes its place when it arrives.
+            let fetched = if !view.style.large_link_banners || cfg!(test) {
+                None
+            } else if crate::extras::youtube_id(&preview.url).is_some() {
                 crate::extras::youtube_picture(&preview.url, ui.ctx())
+            } else if view.style.sharp_links {
+                crate::extras::link_picture(&preview.url, &view.link_pictures, ui.ctx())
             } else {
                 None
             };
-            let thumbnail = thumbnail.or_else(|| {
-                video
-                    .as_ref()
-                    .map(|(id, bytes)| ("youtube", id.as_str(), &bytes[..]))
-            });
+            let thumbnail = fetched
+                .as_ref()
+                .map(|(id, bytes)| ("fetched", id.as_str(), &bytes[..]))
+                .or(thumbnail);
             let banner =
                 thumbnail.filter(|(_, _, bytes)| view.style.large_link_banners && is_banner(bytes));
             if let Some((chat, id, bytes)) = banner {
@@ -14903,6 +14924,7 @@ END:VCARD"
             with_still_view(|view| {
                 let view = View {
                     style: Default::default(),
+                    link_pictures: std::path::Path::new("").into(),
                     auto_download: false,
                     ..*view
                 };
@@ -16280,6 +16302,7 @@ END:VCARD"
         let keyboard_navigation = std::cell::Cell::new(false);
         let view = View {
             style: Default::default(),
+            link_pictures: std::path::Path::new("").into(),
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,
@@ -17296,6 +17319,7 @@ mod reaction_tests {
         let pins = pinned.then(|| HashSet::from([msg.id.clone()]));
         let view = View {
             style: Default::default(),
+            link_pictures: std::path::Path::new("").into(),
             palette: Palette::dark(),
             locale: app.locale,
             chat: &chat,

@@ -193,6 +193,7 @@ impl Drop for RemoveOnDrop {
 }
 
 fn main() -> eframe::Result<()> {
+    zapfast::util::since_launch_ms();
     let result = run();
     // A Windows release has no console, so an error that ends the start
     // would otherwise leave the reader nothing to see (#349). `run` has

@@ -9594,6 +9594,13 @@ impl App {
                 let token = self.status_pick_token;
                 self.backend.send(Command::PickStatusImage { token });
             }
+            Action::PostStatusVideo { path } => {
+                self.status_attempt += 1;
+                let attempt = self.status_attempt;
+                self.status_posting = Some((attempt, self.status_draft()));
+                self.backend
+                    .send(Command::SendStatusVideo { attempt, path });
+            }
             Action::PostStatusImage { path, caption } => {
                 self.status_attempt += 1;
                 let attempt = self.status_attempt;
@@ -11012,6 +11019,10 @@ impl App {
                 self.picker_focus = true;
                 self.emoji_selected = 0;
                 self.emoji_jump = None;
+            }
+            Action::InsertText(text) => {
+                self.insert_in_composer(ctx, &text);
+                self.focus_composer = true;
             }
             Action::InsertEmoji(emoji) => {
                 self.insert_in_composer(ctx, &emoji);

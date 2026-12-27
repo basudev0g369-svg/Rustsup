@@ -149,11 +149,33 @@ pub fn today() -> Date {
     ZonedDateTime::now().date()
 }
 
+static CHOSEN_CLOCK: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The reader's clock: 12, 24, or 0 to follow the system.
+static LAUNCHED: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+
+/// Milliseconds since the first call, which `main` makes as it starts.
+pub fn since_launch_ms() -> u128 {
+    LAUNCHED
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis()
+}
+
+pub fn choose_clock(hours: u8) {
+    CHOSEN_CLOCK.store(hours, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Whether the system shows times on a 12-hour clock. Read once per run.
 pub fn twelve_hour_clock() -> bool {
     #[cfg(test)]
     if let Some(clock) = fixed_clock::get() {
         return clock.twelve_hour;
+    }
+    match CHOSEN_CLOCK.load(std::sync::atomic::Ordering::Relaxed) {
+        12 => return true,
+        24 => return false,
+        _ => {}
     }
     static TWELVE_HOUR: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *TWELVE_HOUR.get_or_init(clock_preference::twelve_hour)
@@ -1052,18 +1074,25 @@ pub fn hue(seed: &str) -> f32 {
 }
 
 /// Embedded SVG app logo used across platform surfaces.
+#[cfg(test)]
 const MARK: &[u8] = include_bytes!("../packaging/icons/zapfast.svg");
 /// The same mark without its rim and shading, which blur below this size.
 const SMALL_MARK: &[u8] = include_bytes!("../packaging/icons/zapfast-small.svg");
-const SMALL_BELOW: usize = 40;
 
-/// Rasterizes the logo to straight-alpha RGBA.
+/// Rustsup's logo at the wanted size, as straight-alpha RGBA.
 pub fn app_icon_rgba(size: usize) -> Vec<u8> {
-    let mark = if size < SMALL_BELOW { SMALL_MARK } else { MARK };
-    match render_mark(mark, size) {
-        Some(rgba) => rgba,
-        // Fall back to an accent disc if the embedded SVG cannot render.
-        None => plain_disc(size),
+    const LOGO: &[u8] = include_bytes!("../assets/logo.png");
+    let side = size.max(1) as u32;
+    match image::load_from_memory(LOGO) {
+        Ok(logo) => logo
+            .resize_exact(side, side, image::imageops::FilterType::Lanczos3)
+            .into_rgba8()
+            .into_raw()
+            .chunks_exact(4)
+            // Resampling can leave solid areas a shade short of opaque.
+            .flat_map(|p| [p[0], p[1], p[2], if p[3] >= 250 { 255 } else { p[3] }])
+            .collect(),
+        Err(_) => plain_disc(size),
     }
 }
 

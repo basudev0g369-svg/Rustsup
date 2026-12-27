@@ -1310,3 +1310,45 @@ mod tests {
         assert!(allowed("https://ex.com/"));
     }
 }
+
+/// The page's picture at a size fit for a banner, through the same checks as
+/// a composed preview.
+pub(super) async fn picture(url: String) -> Option<Vec<u8>> {
+    let deadline = tokio::time::Instant::now() + TOTAL_TIME;
+    let requested = crate::safety::preview_url(&url)?;
+    let parsed = reqwest::Url::parse(&requested).ok()?;
+    if !literal_host_allowed(&parsed) {
+        return None;
+    }
+    let client = client(&parsed)?;
+    let response = tokio::time::timeout_at(deadline, client.get(parsed).send())
+        .await
+        .ok()?
+        .ok()?;
+    let base = response.url().clone();
+    let head = read_head(response, deadline).await;
+    let image = parse_page(&String::from_utf8_lossy(&head), &base).image?;
+    let image = reqwest::Url::parse(&image).ok()?;
+    if !literal_host_allowed(&image) {
+        return None;
+    }
+    let response = tokio::time::timeout_at(deadline, client.get(image).send())
+        .await
+        .ok()?
+        .ok()?;
+    let (bytes, truncated) = tokio::time::timeout_at(deadline, read_body(response, MAX_IMAGE))
+        .await
+        .ok()??;
+    if truncated {
+        return None;
+    }
+    // `thumbnail` checks the picture's claimed size before decoding it.
+    thumbnail(&bytes)?;
+    let small = image::load_from_memory(&bytes).ok()?.thumbnail(800, 800);
+    let mut out = std::io::Cursor::new(Vec::new());
+    small
+        .to_rgb8()
+        .write_to(&mut out, image::ImageFormat::Jpeg)
+        .ok()?;
+    Some(out.into_inner())
+}

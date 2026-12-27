@@ -33,6 +33,10 @@ pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
             .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
     {
         unified(&json, &mut parts);
+        if parts.is_empty() {
+            // An unfamiliar layout: take whatever reads as a sentence.
+            sentences(&json, &mut parts);
+        }
     }
     if parts.is_empty() {
         return Content::Unsupported {
@@ -69,6 +73,18 @@ fn unified(value: &serde_json::Value, parts: &mut Vec<String>) {
                 unified(item, parts);
             }
         }
+        _ => {}
+    }
+}
+
+fn sentences(value: &serde_json::Value, parts: &mut Vec<String>) {
+    use serde_json::Value;
+    match value {
+        Value::String(text) if text.trim().contains(' ') && !text.starts_with("http") => {
+            parts.push(text.trim_end().to_owned());
+        }
+        Value::Object(fields) => fields.values().for_each(|field| sentences(field, parts)),
+        Value::Array(items) => items.iter().for_each(|item| sentences(item, parts)),
         _ => {}
     }
 }

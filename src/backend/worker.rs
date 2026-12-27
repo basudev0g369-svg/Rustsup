@@ -58,6 +58,14 @@ mod group_admin;
 mod group_invites;
 mod interactive;
 mod link_preview;
+
+pub(super) fn link_picture(url: String) -> Option<Vec<u8>> {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .ok()?
+        .block_on(link_preview::picture(url))
+}
 mod link_preview_setting;
 mod link_watch;
 mod message_secrets;
@@ -1580,6 +1588,7 @@ pub async fn run(
     // file never is: a favourite fetched when the process died would
     // otherwise stay there forever, this folder having no other sweep.
     discard_attachment_staging(&worker.dirs.saved_sticker_dir());
+    worker.reread_bot_replies();
     worker.start_bot().await;
     let mut wa_events = wa_events;
     let mut tick = tokio::time::interval(link_watch::CHECK_INTERVAL);
@@ -7656,7 +7665,119 @@ impl Worker {
         parsed: ParsedHistory,
         metadata: bool,
     ) -> Vec<(ChatId, usize, Option<bool>)> {
+        let mut parsed = parsed;
+        let (feeds, chats): (Vec<_>, Vec<_>) = std::mem::take(&mut parsed.chats)
+            .into_iter()
+            .partition(|chat| chat.id == crate::archive::STATUS_CHAT);
+        parsed.chats = chats;
+        for feed in feeds {
+            self.file_history_statuses(feed.messages);
+        }
         self.in_one_commit(|worker| worker.file_history(parsed, metadata))
+    }
+
+    /// Files the statuses the phone's history carried. Their pictures and
+    /// clips download when the viewer reaches them.
+    fn file_history_statuses(&mut self, messages: Vec<ParsedMessage>) {
+        let oldest = crate::util::now() - 24 * 60 * 60;
+        let mut filed = false;
+        for message in messages {
+            if message.timestamp < oldest
+                || self.archive.status_removed(&message.id).unwrap_or(true)
+                || self.archive.status(&message.id).ok().flatten().is_some()
+            {
+                continue;
+            }
+            let sender = match &message.sender {
+                _ if message.from_me => self.me(),
+                Some(sender) => self.canonical_str(sender),
+                None => continue,
+            };
+            let status = crate::model::StatusUpdate {
+                id: message.id,
+                sender_name: message.push_name.clone().or_else(|| self.name_for(&sender)),
+                sender,
+                timestamp: message.timestamp,
+                from_me: message.from_me,
+                content: message.content,
+                background: None,
+                viewed: message.from_me,
+                download_failed: false,
+            };
+            if self.archive.put_status(&status).is_ok() {
+                let _ = self.archive.set_status_raw(&status.id, &message.raw);
+                filed = true;
+            }
+        }
+        if filed {
+            self.emit_statuses();
+        }
+    }
+
+    fn load_channels(&mut self) {
+        let Some(client) = self.connected_client() else {
+            crate::extras::set_channels(Vec::new());
+            return;
+        };
+        tokio::spawn(async move {
+            let found = client.newsletter().list_subscribed().await;
+            if let Err(error) = &found {
+                log::warn!("could not list channels: {error}");
+            }
+            crate::extras::set_channels(
+                found
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|channel| crate::extras::Channel {
+                        id: channel.jid.to_string(),
+                        name: channel.name,
+                    })
+                    .collect(),
+            );
+        });
+    }
+
+    fn load_channel_posts(&mut self, id: String) {
+        let (Some(client), Ok(jid)) = (self.connected_client(), id.parse::<Jid>()) else {
+            crate::extras::set_posts(id, Vec::new());
+            return;
+        };
+        tokio::spawn(async move {
+            let found = client.newsletter().get_messages(jid, 30, None).await;
+            if let Err(error) = &found {
+                log::warn!("could not read a channel: {error}");
+            }
+            let posts = found
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|post| classify(post.message.as_ref()?))
+                .map(|content| match content {
+                    Content::Text { text, .. } => text,
+                    other => other.summary(),
+                })
+                .collect();
+            crate::extras::set_posts(id, posts);
+        });
+    }
+
+    /// Reads placeholders saved by an earlier version once more, now that
+    /// newer reply layouts are understood.
+    fn reread_bot_replies(&mut self) {
+        let Ok(rows) = self.archive.placeholders("Meta AI reply") else {
+            return;
+        };
+        for (chat, id, raw) in rows {
+            let Some(content) = wa::Message::decode_from_slice(&raw[..])
+                .ok()
+                .as_ref()
+                .and_then(classify)
+            else {
+                continue;
+            };
+            if !matches!(content, Content::Unsupported { .. }) {
+                let _ = self.archive.set_content(&chat, &id, &content, false);
+            }
+        }
     }
 
     /// Runs `work` with its archive writes committed together at the end.
@@ -8763,12 +8884,15 @@ impl Worker {
                 caption,
             } => self.send_status_image(attempt, path, caption),
             Command::PickStatusImage { token } => self.pick_status_image(token),
+            Command::SendStatusVideo { attempt, path } => self.send_status_video(attempt, path),
             Command::MarkStatusViewed {
                 id,
                 sender,
                 receipts,
             } => self.mark_status_viewed(id, sender, receipts),
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
+            Command::LoadChannels => self.load_channels(),
+            Command::LoadChannelPosts(id) => self.load_channel_posts(id),
             Command::StatusPosted {
                 session,
                 attempt,
@@ -14532,6 +14656,10 @@ impl Worker {
             let outcome = async {
                 let url = gif.mp4.clone();
                 let bytes = tokio::task::spawn_blocking(move || {
+                    // A GIF made on this computer is a file, not an address.
+                    if !url.starts_with("http") {
+                        return std::fs::read(&url).map_err(|error| error.to_string());
+                    }
                     crate::proxy::agent()
                         .get(&url)
                         .call()
@@ -17174,9 +17302,11 @@ fn search_gifs(
             bad_key: true,
         });
     }
-    let (kind, query) = match query.strip_prefix("sticker:") {
-        Some(rest) => ("stickers", rest),
-        None => ("gifs", query),
+    // Memes are searched among GIFs and sent as stickers.
+    let (kind, query) = if let Some(rest) = query.strip_prefix("sticker:") {
+        ("stickers", rest)
+    } else {
+        ("gifs", query.strip_prefix("meme:").unwrap_or(query))
     };
     let url = if query.trim().is_empty() {
         format!(
@@ -17297,7 +17427,9 @@ fn search_gifs(
             {
                 gif.animated = Some(path.clone());
             }
-            if still.is_none() || gif.still.is_some() {
+            // Results show at once: a tile with a small animation to fetch
+            // does not hold the whole page back for its still.
+            if still.is_none() || gif.still.is_some() || gif.animated_source.is_some() {
                 continue;
             }
             let still = still.take();
@@ -17593,6 +17725,12 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         chats.push(parse_conversation(conversation));
     }
     let remainder = stream.remainder().map_err(|error| error.to_string())?;
+    // The status feed arrives apart from the chats.
+    if !remainder.status_v3_messages.is_empty() {
+        chats.push(parse_conversation(status_feed(
+            &remainder.status_v3_messages,
+        )));
+    }
     let push_names = remainder
         .pushnames
         .iter()
@@ -17609,6 +17747,29 @@ fn parse_history(compressed: &[u8]) -> Result<ParsedHistory, String> {
         lids,
         stickers: remainder.recent_stickers,
     })
+}
+
+/// The history's status updates, shaped as the conversation they belong to.
+fn status_feed(statuses: &[wa::WebMessageInfo]) -> wa::Conversation {
+    let mut feed = wa::Conversation::default();
+    feed.id = crate::archive::STATUS_CHAT.to_owned();
+    feed.messages = statuses
+        .iter()
+        .map(|status| {
+            let mut info = status.clone();
+            // The author is often named beside the key, not inside it.
+            let author = info.participant.clone();
+            if let Some(key) = info.key.as_option_mut()
+                && key.participant.is_none()
+            {
+                key.participant = author;
+            }
+            let mut entry = wa::HistorySyncMsg::default();
+            entry.message = MessageField::some(info);
+            entry
+        })
+        .collect();
+    feed
 }
 
 /// Gives a history row opened from an encrypted edit the edited body, as a
@@ -28285,6 +28446,32 @@ mod receipt_tests {
         let stored = worker.archive.message(PEER, "m").unwrap().unwrap();
         assert_eq!(stored.content, Content::text("changed fixture"));
         assert!(stored.edited);
+    }
+
+    #[test]
+    fn statuses_from_the_phones_history_reach_the_updates_list() {
+        let (mut worker, _events, _inbox, _wa) = worker();
+        let mut info = wa::WebMessageInfo::default();
+        info.key = MessageField::some({
+            let mut key = wa::MessageKey::default();
+            key.remote_jid = Some("status@broadcast".into());
+            key.id = Some("from-history".into());
+            key.from_me = Some(false);
+            key
+        });
+        info.participant = Some(PEER.into());
+        info.message_timestamp = Some(crate::util::now() as u64 - 60);
+        info.message = MessageField::some(wa::Message::text("fixture"));
+        worker.apply_history(
+            ParsedHistory {
+                chats: vec![parse_conversation(status_feed(&[info]))],
+                push_names: Vec::new(),
+                lids: Vec::new(),
+                stickers: Vec::new(),
+            },
+            true,
+        );
+        assert_eq!(worker.archive.statuses().unwrap().len(), 1);
     }
 
     #[test]

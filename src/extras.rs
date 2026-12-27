@@ -12,6 +12,9 @@ const MAX_DOWNLOAD: u64 = 8 * 1024 * 1024;
 
 /// Stickers ready to send, each with the chat it was asked for in.
 static READY: Mutex<Vec<(String, Result<PathBuf, String>)>> = Mutex::new(Vec::new());
+/// GIFs ready to send: the chat, then the file with its width and height.
+type MadeGif = (String, Result<(PathBuf, u32, u32), String>);
+static GIFS: Mutex<Vec<MadeGif>> = Mutex::new(Vec::new());
 static VIDEOS: Mutex<Option<HashMap<String, Option<Arc<[u8]>>>>> = Mutex::new(None);
 
 fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -166,6 +169,166 @@ pub fn animated_from_files(chat: String, dir: PathBuf, ctx: egui::Context) {
     });
 }
 
+pub fn take_gifs() -> Vec<MadeGif> {
+    std::mem::take(&mut *locked(&GIFS))
+}
+
+/// Encodes frames as the silent H.264 video WhatsApp plays as a GIF.
+fn gif_video(frames: &[(image::RgbaImage, i32)]) -> Result<(Vec<u8>, u32, u32), String> {
+    let text = |error: &dyn std::fmt::Display| error.to_string();
+    let first = &frames.first().ok_or("no pictures")?.0;
+    let scale = (480.0 / first.width().max(first.height()) as f32).min(1.0);
+    // The encoder needs even sides.
+    let side = |length: u32| ((length as f32 * scale) as u32).clamp(16, 480) & !1;
+    let (width, height) = (side(first.width()), side(first.height()));
+
+    let mut encoder = openh264::encoder::Encoder::new().map_err(|e| text(&e))?;
+    let (mut sps, mut pps) = (Vec::new(), Vec::new());
+    let mut samples = Vec::new();
+    // A short clip is repeated so that it lasts at least a second.
+    let length: i32 = frames.iter().map(|(_, time)| time).sum();
+    let repeats = (1000 / length.max(1)).clamp(1, 10);
+    for _ in 0..repeats {
+        for (frame, time) in frames {
+            let fitted = image::DynamicImage::ImageRgba8(frame.clone())
+                .resize(width, height, image::imageops::FilterType::Triangle)
+                .to_rgba8();
+            let mut rgb = image::RgbImage::from_pixel(width, height, image::Rgb([255; 3]));
+            let left = (width - fitted.width().min(width)) / 2;
+            let top = (height - fitted.height().min(height)) / 2;
+            for (x, y, pixel) in fitted.enumerate_pixels() {
+                if x + left < width && y + top < height {
+                    let alpha = u32::from(pixel[3]);
+                    let blend = |c: u8| ((u32::from(c) * alpha + 255 * (255 - alpha)) / 255) as u8;
+                    rgb.put_pixel(
+                        x + left,
+                        y + top,
+                        image::Rgb([blend(pixel[0]), blend(pixel[1]), blend(pixel[2])]),
+                    );
+                }
+            }
+            let source =
+                openh264::formats::RgbSliceU8::new(rgb.as_raw(), (width as usize, height as usize));
+            let picture = openh264::formats::YUVBuffer::from_rgb_source(source);
+            let stream = encoder.encode(&picture).map_err(|e| text(&e))?.to_vec();
+            // MP4 wants each unit behind its length, and the parameter sets apart.
+            let mut data = Vec::new();
+            let mut key = false;
+            for unit in units(&stream) {
+                match unit.first().map(|head| head & 0x1f) {
+                    Some(7) => sps = unit.to_vec(),
+                    Some(8) => pps = unit.to_vec(),
+                    Some(kind) => {
+                        key |= kind == 5;
+                        data.extend_from_slice(&(unit.len() as u32).to_be_bytes());
+                        data.extend_from_slice(unit);
+                    }
+                    None => {}
+                }
+            }
+            if !data.is_empty() {
+                samples.push((data, *time as u32, key));
+            }
+        }
+    }
+
+    let config = mp4::Mp4Config {
+        major_brand: (*b"isom").into(),
+        minor_version: 512,
+        compatible_brands: [b"isom", b"iso2", b"avc1", b"mp41"]
+            .map(|brand| (*brand).into())
+            .to_vec(),
+        timescale: 1000,
+    };
+    let mut writer = mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &config)
+        .map_err(|e| text(&e))?;
+    writer
+        .add_track(&mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 1000,
+            language: "und".to_owned(),
+            media_conf: mp4::MediaConfig::AvcConfig(mp4::AvcConfig {
+                width: width as u16,
+                height: height as u16,
+                seq_param_set: sps,
+                pic_param_set: pps,
+            }),
+        })
+        .map_err(|e| text(&e))?;
+    let mut start = 0;
+    for (data, duration, is_sync) in samples {
+        writer
+            .write_sample(
+                1,
+                &mp4::Mp4Sample {
+                    start_time: start,
+                    duration,
+                    rendering_offset: 0,
+                    is_sync,
+                    bytes: data.into(),
+                },
+            )
+            .map_err(|e| text(&e))?;
+        start += u64::from(duration);
+    }
+    writer.write_end().map_err(|e| text(&e))?;
+    Ok((writer.into_writer().into_inner(), width, height))
+}
+
+/// The units of an Annex B stream, without their start codes.
+fn units(stream: &[u8]) -> Vec<&[u8]> {
+    let starts: Vec<usize> = stream
+        .windows(3)
+        .enumerate()
+        .filter(|(_, window)| window == &[0, 0, 1])
+        .map(|(at, _)| at + 3)
+        .collect();
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &from)| {
+            let mut to = starts.get(index + 1).map_or(stream.len(), |next| next - 3);
+            // The zero of a four-byte start code belongs to neither unit.
+            while to > from && stream[to - 1] == 0 {
+                to -= 1;
+            }
+            &stream[from..to]
+        })
+        .collect()
+}
+
+/// Asks for pictures or a GIF and makes a WhatsApp GIF of them.
+pub fn gif_from_files(chat: String, dir: PathBuf, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let Some(paths) = rfd::FileDialog::new()
+            .add_filter("Pictures and GIFs", &["png", "jpg", "jpeg", "webp", "gif"])
+            .pick_files()
+        else {
+            return;
+        };
+        let made = paths
+            .iter()
+            .take(30)
+            .try_fold(Vec::new(), |mut all, path| {
+                let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
+                all.extend(frames(&bytes)?);
+                Ok(all)
+            })
+            .and_then(|all: Vec<_>| gif_video(&all))
+            .and_then(|(bytes, width, height)| {
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_nanos());
+                let path = dir.join(format!("made-{stamp}.mp4"));
+                std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+                Ok((path, width, height))
+            });
+        locked(&GIFS).push((chat, made));
+        ctx.request_repaint();
+    });
+}
+
 /// The video a YouTube link points at.
 pub fn youtube_id(url: &str) -> Option<&str> {
     let rest = url.split_once("://")?.1;
@@ -228,6 +391,42 @@ mod tests {
     }
 
     #[test]
+    fn pictures_become_a_playable_video() {
+        let picture = |shade| {
+            let frame = image::RgbaImage::from_pixel(101, 61, image::Rgba([shade, 40, 90, 255]));
+            (frame, 500)
+        };
+        let (bytes, width, height) = gif_video(&[picture(10), picture(240)]).unwrap();
+        assert_eq!((width, height), (100, 60));
+        let size = bytes.len() as u64;
+        let mut video = mp4::Mp4Reader::read_header(std::io::Cursor::new(bytes), size).unwrap();
+        assert_eq!(video.sample_count(1).unwrap(), 2);
+        let track = &video.tracks()[&1];
+        assert_eq!((track.width(), track.height()), (100, 60));
+        let mut stream = Vec::new();
+        for set in [
+            track.sequence_parameter_set().unwrap(),
+            track.picture_parameter_set().unwrap(),
+        ] {
+            stream.extend_from_slice(&[0, 0, 0, 1]);
+            stream.extend_from_slice(set);
+        }
+        // The first sample decodes back to a picture.
+        let sample = video.read_sample(1, 1).unwrap().unwrap().bytes;
+        let mut rest = &sample[..];
+        while rest.len() > 4 {
+            let length = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+            stream.extend_from_slice(&[0, 0, 0, 1]);
+            stream.extend_from_slice(&rest[4..4 + length]);
+            rest = &rest[4 + length..];
+        }
+        let mut decoder = openh264::decoder::Decoder::new().unwrap();
+        let decoded = decoder.decode(&stream).unwrap().is_some()
+            || !decoder.flush_remaining().unwrap().is_empty();
+        assert!(decoded);
+    }
+
+    #[test]
     fn pictures_become_an_animated_sticker() {
         let picture = |shade| {
             (
@@ -239,5 +438,240 @@ mod tests {
         let decoded = frames(&bytes).unwrap();
         assert_eq!(decoded.len(), 2);
         assert_eq!(decoded[0].0.dimensions(), (SIDE, SIDE));
+    }
+}
+
+/// A followed channel.
+#[derive(Clone, Debug)]
+pub struct Channel {
+    pub id: String,
+    pub name: String,
+}
+
+static CHANNELS: Mutex<Option<Vec<Channel>>> = Mutex::new(None);
+static POSTS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+pub fn channels() -> Option<Vec<Channel>> {
+    locked(&CHANNELS).clone()
+}
+
+pub fn set_channels(channels: Vec<Channel>) {
+    *locked(&CHANNELS) = Some(channels);
+}
+
+pub fn posts(channel: &str) -> Option<Vec<String>> {
+    locked(&POSTS).as_ref()?.get(channel).cloned()
+}
+
+pub fn set_posts(channel: String, posts: Vec<String>) {
+    locked(&POSTS)
+        .get_or_insert_with(HashMap::new)
+        .insert(channel, posts);
+}
+
+/// The full-size picture of a linked page, kept on disk so that it shows at
+/// once the next time. The first call starts the fetch.
+pub fn link_picture(url: &str, dir: &Path, ctx: &egui::Context) -> Option<(String, Arc<[u8]>)> {
+    use std::hash::{Hash as _, Hasher as _};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    url.hash(&mut hasher);
+    let key = format!("link-{:016x}", hasher.finish());
+    let mut videos = locked(&VIDEOS);
+    let videos = videos.get_or_insert_with(HashMap::new);
+    if let Some(found) = videos.get(&key) {
+        return found.clone().map(|bytes| (key, bytes));
+    }
+    videos.insert(key.clone(), None);
+    let (url, ctx, file) = (url.to_owned(), ctx.clone(), dir.join(&key));
+    std::thread::spawn(move || {
+        let bytes = std::fs::read(&file).ok().or_else(|| {
+            let bytes = crate::backend::link_picture(url)?;
+            if let Some(parent) = file.parent() {
+                let _ = std::fs::create_dir_all(parent);
+                let _ = std::fs::write(&file, &bytes);
+            }
+            Some(bytes)
+        });
+        if let Some(bytes) = bytes {
+            locked(&VIDEOS)
+                .get_or_insert_with(HashMap::new)
+                .insert(key, Some(bytes.into()));
+            ctx.request_repaint();
+        }
+    });
+    None
+}
+
+/// Videos with sound, ready to post as a status.
+static SONGS: Mutex<Vec<Result<PathBuf, String>>> = Mutex::new(Vec::new());
+/// The longest status WhatsApp plays.
+const STATUS_SECONDS: u64 = 30;
+
+pub fn take_song_statuses() -> Vec<Result<PathBuf, String>> {
+    std::mem::take(&mut *locked(&SONGS))
+}
+
+/// Puts the song's AAC sound under a still picture, as one MP4.
+fn song_video(picture: &[u8], song: &[u8]) -> Result<Vec<u8>, String> {
+    let text = |error: mp4::Error| error.to_string();
+    let mut sound =
+        mp4::Mp4Reader::read_header(std::io::Cursor::new(song), song.len() as u64).map_err(text)?;
+    let (track_id, scale, config) = sound
+        .tracks()
+        .values()
+        .find_map(|track| {
+            let config = mp4::AacConfig {
+                bitrate: track.bitrate(),
+                profile: track.audio_profile().ok()?,
+                freq_index: track.sample_freq_index().ok()?,
+                chan_conf: track.channel_config().ok()?,
+            };
+            Some((track.track_id(), track.timescale(), config))
+        })
+        .ok_or("the song is not an AAC .m4a file")?;
+    let mut samples = Vec::new();
+    let mut heard = 0u64;
+    for index in 1..=sound.sample_count(track_id).map_err(text)? {
+        if heard >= STATUS_SECONDS * u64::from(scale) {
+            break;
+        }
+        if let Some(sample) = sound.read_sample(track_id, index).map_err(text)? {
+            heard += u64::from(sample.duration);
+            samples.push(sample);
+        }
+    }
+    // One picture a second, for as long as the sound lasts.
+    let seconds = (heard / u64::from(scale.max(1))).max(1) as usize;
+    let still = frames(picture)?.into_iter().next().ok_or("no picture")?.0;
+    let pictures: Vec<_> = (0..seconds).map(|_| (still.clone(), 1000)).collect();
+    let (silent, _, _) = gif_video(&pictures)?;
+
+    let length = silent.len() as u64;
+    let mut video =
+        mp4::Mp4Reader::read_header(std::io::Cursor::new(silent), length).map_err(text)?;
+    let track = &video.tracks()[&1];
+    let video_config = mp4::AvcConfig {
+        width: track.width(),
+        height: track.height(),
+        seq_param_set: track.sequence_parameter_set().map_err(text)?.to_vec(),
+        pic_param_set: track.picture_parameter_set().map_err(text)?.to_vec(),
+    };
+    let brands = mp4::Mp4Config {
+        major_brand: (*b"isom").into(),
+        minor_version: 512,
+        compatible_brands: [b"isom", b"iso2", b"avc1", b"mp41"]
+            .map(|brand| (*brand).into())
+            .to_vec(),
+        timescale: 1000,
+    };
+    let mut writer =
+        mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &brands).map_err(text)?;
+    writer
+        .add_track(&mp4::TrackConfig {
+            track_type: mp4::TrackType::Video,
+            timescale: 1000,
+            language: "und".to_owned(),
+            media_conf: mp4::MediaConfig::AvcConfig(video_config),
+        })
+        .map_err(text)?;
+    writer
+        .add_track(&mp4::TrackConfig {
+            track_type: mp4::TrackType::Audio,
+            timescale: scale,
+            language: "und".to_owned(),
+            media_conf: mp4::MediaConfig::AacConfig(config),
+        })
+        .map_err(text)?;
+    for index in 1..=video.sample_count(1).map_err(text)? {
+        if let Some(sample) = video.read_sample(1, index).map_err(text)? {
+            writer.write_sample(1, &sample).map_err(text)?;
+        }
+    }
+    for sample in &samples {
+        writer.write_sample(2, sample).map_err(text)?;
+    }
+    writer.write_end().map_err(text)?;
+    Ok(writer.into_writer().into_inner())
+}
+
+/// Asks for a picture, then a song, and makes a status video of them.
+pub fn song_status_from_files(dir: PathBuf, ctx: egui::Context) {
+    std::thread::spawn(move || {
+        let Some(picture) = rfd::FileDialog::new()
+            .set_title("Picture for the status")
+            .add_filter("Pictures", &["png", "jpg", "jpeg", "webp"])
+            .pick_file()
+        else {
+            return;
+        };
+        let Some(song) = rfd::FileDialog::new()
+            .set_title("Song (.m4a)")
+            .add_filter("AAC songs", &["m4a", "mp4"])
+            .pick_file()
+        else {
+            return;
+        };
+        let read = |path: &Path| std::fs::read(path).map_err(|error| error.to_string());
+        let made = read(&picture)
+            .and_then(|picture| song_video(&picture, &read(&song)?))
+            .and_then(|bytes| {
+                std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+                let stamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |time| time.as_nanos());
+                let path = dir.join(format!("song-{stamp}.mp4"));
+                std::fs::write(&path, bytes).map_err(|error| error.to_string())?;
+                Ok(path)
+            });
+        locked(&SONGS).push(made);
+        ctx.request_repaint();
+    });
+}
+
+#[cfg(test)]
+mod song_tests {
+    #[test]
+    fn a_picture_and_a_song_make_a_video_with_both_tracks() {
+        // A tiny AAC track of silent frames.
+        let brands = mp4::Mp4Config {
+            major_brand: (*b"M4A ").into(),
+            minor_version: 0,
+            compatible_brands: vec![(*b"mp42").into()],
+            timescale: 1000,
+        };
+        let mut writer =
+            mp4::Mp4Writer::write_start(std::io::Cursor::new(Vec::new()), &brands).unwrap();
+        writer
+            .add_track(&mp4::TrackConfig {
+                track_type: mp4::TrackType::Audio,
+                timescale: 44_100,
+                language: "und".to_owned(),
+                media_conf: mp4::MediaConfig::AacConfig(Default::default()),
+            })
+            .unwrap();
+        for index in 0..90u64 {
+            writer
+                .write_sample(
+                    1,
+                    &mp4::Mp4Sample {
+                        start_time: index * 1024,
+                        duration: 1024,
+                        rendering_offset: 0,
+                        is_sync: true,
+                        bytes: vec![0x21, 0x10, 0x04, 0x60, 0x8c, 0x1c].into(),
+                    },
+                )
+                .unwrap();
+        }
+        writer.write_end().unwrap();
+        let song = writer.into_writer().into_inner();
+        let mut picture = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(64, 48, image::Rgba([200, 60, 20, 255]))
+            .write_to(&mut picture, image::ImageFormat::Png)
+            .unwrap();
+        let bytes = super::song_video(&picture.into_inner(), &song).unwrap();
+        let size = bytes.len() as u64;
+        let video = mp4::Mp4Reader::read_header(std::io::Cursor::new(bytes), size).unwrap();
+        assert_eq!(video.tracks().len(), 2);
     }
 }

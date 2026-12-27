@@ -62,7 +62,7 @@ pub fn choose(wanted: EmojiStyle) {
     CHOSEN.store(wanted as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn chosen() -> EmojiStyle {
+pub fn chosen() -> EmojiStyle {
     match CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
         1 => EmojiStyle::Discord,
         2 => EmojiStyle::ThreeD,

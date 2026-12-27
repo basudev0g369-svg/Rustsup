@@ -3877,6 +3877,9 @@ pub enum Action {
     /// Picks a picture for the status composer.
     PickStatusImage,
     /// Posts the composer's picture with its caption.
+    PostStatusVideo {
+        path: std::path::PathBuf,
+    },
     PostStatusImage {
         path: PathBuf,
         caption: Option<String>,
@@ -4292,6 +4295,8 @@ pub enum Action {
     },
     /// Inserts an emoji at the composer cursor.
     InsertEmoji(String),
+    /// Types text, such as a kaomoji, without counting it as an emoji.
+    InsertText(String),
     /// Replaces an active `:query` with its selected emoji.
     InsertEmojiCompletion {
         emoji: String,

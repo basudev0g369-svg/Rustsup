@@ -36,10 +36,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .open(&mut open)
         .collapsible(false)
         .resizable(false)
-        .fixed_size(vec2(width, (screen.height() - 90.0).min(640.0)))
+        .default_width(width)
+        .default_height((screen.height() - 90.0).min(640.0))
         .anchor(Align2::CENTER_CENTER, vec2(0.0, 0.0))
         .show(ctx, |ui| {
-            ui.set_width(width);
+            ui.set_width(ui.available_width().min(width));
             preview(app, ui, 230.0);
             ui.add_space(8.0);
             let tab_id = egui::Id::unique("customize-studio-tab");
@@ -60,6 +61,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             let before = app.settings.style;
             egui::ScrollArea::vertical()
                 .max_height((screen.height() - 450.0).clamp(120.0, 300.0))
+                .min_scrolled_height((screen.height() - 450.0).clamp(120.0, 300.0))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
@@ -137,7 +139,23 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
             slider(ui, "Photo and video frame", &mut border, 0.0..=10.0);
             style.media_border = border.round() as u8;
             slider(ui, "Bubble opacity", &mut style.bubble_opacity, 0.2..=1.0);
+            ui.label("Clock");
+            chips(
+                ui,
+                &mut style.clock,
+                &[
+                    (crate::style::Clock::Twelve, "12 hour"),
+                    (crate::style::Clock::TwentyFour, "24 hour"),
+                    (crate::style::Clock::System, "Windows"),
+                ],
+            );
             ui.checkbox(&mut style.large_link_banners, "Large link pictures");
+            ui.checkbox(
+                &mut style.sharp_links,
+                "Sharper link pictures (asks the linked website)",
+            );
+            ui.checkbox(&mut style.tail_every, "Tail on every message I send");
+            ui.checkbox(&mut style.sticker_outline, "Outline around stickers");
             ui.checkbox(&mut style.name_glow, "Glowing names in groups");
             if style.name_glow {
                 slider(ui, "Glow strength", &mut style.glow_strength, 0.0..=1.0);
@@ -309,6 +327,16 @@ pub fn preview(app: &mut App, ui: &mut egui::Ui, height: f32) {
         .send_transform(age, home)
         .map_or(home, |transform| transform * home);
     painter.rect_filled(shown, radius, style.bubble_fill(palette.bubble_out));
+    // The tail at the top right corner.
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            shown.right_top() + vec2(-14.0, 0.0),
+            shown.right_top() + vec2(9.0, 0.0),
+            shown.right_top() + vec2(0.0, 13.0),
+        ],
+        style.bubble_fill(palette.bubble_out),
+        Stroke::NONE,
+    ));
     painter.text(
         shown.center(),
         Align2::CENTER_CENTER,

@@ -5,6 +5,7 @@ mod attachment_preview;
 mod blocking;
 pub mod call;
 pub mod calls;
+pub mod channels;
 mod chat_export;
 pub mod chats;
 pub mod communities;
@@ -31,6 +32,7 @@ pub mod pane;
 pub mod picker;
 pub mod polls;
 pub mod rail;
+pub mod restart;
 pub mod settings;
 pub mod studio;
 pub mod update;
@@ -128,6 +130,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     update::show(app, ctx);
     picker::show(app, ctx);
     studio::show(app, ctx);
+    channels::show_posts(ctx);
+    restart::show(app, ctx);
     dialogs::show(app, ctx);
     image_preview::show(app, ctx);
     image_preview::show_sticker(app, ctx);
@@ -184,8 +188,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     // too little room for it and the conversation, the list and the rail
     // step aside while the panel is open. The Calls tab's history needs the
     // full list pane: only the chats collapse into the rail's avatars.
-    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded
-        || matches!(app.page, Page::Calls | Page::Updates | Page::Communities);
+    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded;
     let mut list_width = chats::compact_width(ui.ctx());
     if full_list {
         list_width += app.settings.sidebar_width;
@@ -194,7 +197,21 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
         && ui.available_width() - list_width < pane::INFO_MIN + pane::INFO_CONVERSATION_MIN;
     // Layout tests share this process-wide value, so they keep the usual one.
     if !cfg!(test) {
+        use crate::style::Clock;
+        crate::util::choose_clock(match app.settings.style.clock {
+            Clock::Twelve => 12,
+            Clock::TwentyFour => 24,
+            Clock::System => 0,
+        });
         widgets::set_bubble_radius(app.settings.style.corner_radius);
+        // Time from launch to the first frame, for judging startup.
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            log::info!(
+                "first frame {} ms after launch",
+                crate::util::since_launch_ms()
+            );
+        });
     }
     // Slower than egui's twelfth of a second, so hovers and panels ease.
     ui.ctx().all_styles_mut(|style| style.animation_time = 0.16);
@@ -960,8 +977,7 @@ pub fn macos_title_strip(app: &App, ctx: &egui::Context) -> bool {
     {
         return false;
     }
-    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded
-        || matches!(app.page, Page::Calls | Page::Updates | Page::Communities);
+    let full_list = app.sidebar_mode() == SidebarDisplayMode::Expanded;
     // The info panel can push the rail aside, as `main_view` decides.
     let crowded = app.info_visible()
         && ctx.content_rect().width() - chats::compact_width(ctx)

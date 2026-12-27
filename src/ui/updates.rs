@@ -193,10 +193,18 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                             body.as_ref(),
                         );
                     });
+                if !cfg!(test) {
+                    song_button(app, ui);
+                    super::channels::list(app, ui);
+                }
                 return;
             }
             for group in &groups {
                 row(app, ui, group, &mut actions);
+            }
+            if !cfg!(test) {
+                song_button(app, ui);
+                super::channels::list(app, ui);
             }
         });
     app.actions.extend(actions);
@@ -973,6 +981,32 @@ fn progress(ui: &mut egui::Ui, palette: &Palette, count: usize, index: usize) {
             palette.outline
         };
         ui.painter().rect_filled(bar, 1.5, fill);
+    }
+}
+
+/// Posts a picture with a song from this computer.
+fn song_button(app: &mut App, ui: &mut egui::Ui) {
+    for made in crate::extras::take_song_statuses() {
+        match made {
+            Ok(path) => app.actions.push(Action::PostStatusVideo { path }),
+            Err(error) => {
+                log::warn!("could not make the status: {error}");
+                ui.data_mut(|data| data.insert_temp(egui::Id::unique("song-error"), error));
+            }
+        }
+    }
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(16.0);
+        if ui.button("+ Photo with a song").clicked() {
+            crate::extras::song_status_from_files(
+                app.dirs.cache.join("made-stickers"),
+                ui.ctx().clone(),
+            );
+        }
+    });
+    if let Some(error) = ui.data(|data| data.get_temp::<String>(egui::Id::unique("song-error"))) {
+        ui.label(format!("    Could not make it: {error}"));
     }
 }
 

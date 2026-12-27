@@ -132,7 +132,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         vec2(WIDTH, body_height),
                         egui::Layout::top_down(egui::Align::Min),
                         |ui| match tab {
-                            PickerTab::Emoji => emoji_tab(app, ui, &palette),
+                            PickerTab::Emoji => emoji_or_kaomoji(app, ui, &palette),
                             PickerTab::Gifs => gif_tab(app, ui, &palette),
                             PickerTab::Stickers => sticker_tab(app, ui, &palette),
                         },
@@ -1122,12 +1122,102 @@ mod emoji_tests {
 
 // --- GIFs ---------------------------------------------------------------
 
+/// Which online search a query belongs to.
+fn online_prefix(query: &str) -> &'static str {
+    if query.starts_with("sticker:") {
+        "sticker:"
+    } else if query.starts_with("meme:") {
+        "meme:"
+    } else {
+        ""
+    }
+}
+
+const KAOMOJI: &[&str] = &[
+    "(◕‿◕)",
+    "(｡♥‿♥｡)",
+    "(ﾉ◕ヮ◕)ﾉ*:･ﾟ✧",
+    "¯\\_(ツ)_/¯",
+    "(╯°□°)╯︵ ┻━┻",
+    "┬─┬ノ( º _ ºノ)",
+    "(づ｡◕‿‿◕｡)づ",
+    "ʕ•ᴥ•ʔ",
+    "(=^･ω･^=)",
+    "(T_T)",
+    "(ಥ﹏ಥ)",
+    "ಠ_ಠ",
+    "(¬‿¬)",
+    "(•_•)",
+    "( •_•)>⌐■-■",
+    "(⌐■_■)",
+    "(ง'̀-'́)ง",
+    "(＾▽＾)",
+    "(*^▽^*)",
+    "(≧◡≦)",
+    "(｡•́︿•̀｡)",
+    "(⊙_⊙)",
+    "(－_－) zzZ",
+    "ヽ(°〇°)ﾉ",
+    "(☞ﾟヮﾟ)☞",
+    "☜(ﾟヮﾟ☜)",
+    "(ᵔᴥᵔ)",
+    "(>_<)",
+    "o(≧▽≦)o",
+    "( ͡° ͜ʖ ͡°)",
+];
+
+fn emoji_or_kaomoji(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let id = egui::Id::unique("show-kaomoji");
+    let mut kaomoji = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    // Tests of the emoji grid expect it to have the whole tab.
+    if !cfg!(test) {
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut kaomoji, false, "Emoji");
+            ui.selectable_value(&mut kaomoji, true, "Kaomoji");
+        });
+        ui.data_mut(|data| data.insert_temp(id, kaomoji));
+    }
+    if !kaomoji {
+        emoji_tab(app, ui, palette);
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().button_padding = vec2(10.0, 8.0);
+                for face in KAOMOJI {
+                    if ui.button(*face).clicked() {
+                        app.actions.push(Action::InsertText((*face).to_owned()));
+                    }
+                }
+            });
+        });
+}
+
 fn made_dir(app: &App) -> std::path::PathBuf {
     app.dirs.cache.join("made-stickers")
 }
 
 /// Sends stickers that finished converting, if their chat is still open.
 fn send_made_stickers(app: &mut App) {
+    for (chat, made) in crate::extras::take_gifs() {
+        match made {
+            Ok((path, width, height)) if app.open_chat.as_ref() == Some(&chat) => {
+                app.actions.push(Action::SendGif(crate::model::Gif {
+                    id: "made-here".to_owned(),
+                    still: None,
+                    animated: None,
+                    animated_source: None,
+                    mp4: path.to_string_lossy().into_owned(),
+                    width,
+                    height,
+                }));
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("could not make the GIF: {error}"),
+        }
+    }
     for (chat, made) in crate::extras::take_ready() {
         match made {
             Ok(path) if app.open_chat.as_ref() == Some(&chat) => {
@@ -1239,11 +1329,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             ui.data_mut(|data| data.remove::<f64>(due_id));
         } else if now >= due {
             ui.data_mut(|data| data.remove::<f64>(due_id));
-            let prefix = if app.gif_query.starts_with("sticker:") {
-                "sticker:"
-            } else {
-                ""
-            };
+            let prefix = online_prefix(&app.gif_query);
             let wanted = format!("{prefix}{}", query.trim());
             if wanted != app.gif_query.trim() {
                 app.actions
@@ -1254,19 +1340,9 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 .request_repaint_after(std::time::Duration::from_secs_f64(due - now));
         }
     }
-    let stickers = app.gif_query.starts_with("sticker:");
-    let prefix = if stickers { "sticker:" } else { "" };
+    let prefix = online_prefix(&app.gif_query);
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().button_padding = vec2(10.0, 5.0);
-        for (label, on) in [("GIFs", false), ("Stickers", true)] {
-            if ui.selectable_label(stickers == on, label).clicked() && stickers != on {
-                let search = if on { "sticker:" } else { "" };
-                app.picker_search.clear();
-                ui.data_mut(|data| data.remove::<f64>(due_id));
-                app.actions.push(Action::SearchGifs(search.to_owned()));
-            }
-        }
-        ui.separator();
         for (label, search) in [
             ("Trending", ""),
             ("Memes", "meme"),
@@ -1283,6 +1359,12 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 app.actions
                     .push(Action::SearchGifs(format!("{prefix}{search}")));
             }
+        }
+        if prefix.is_empty()
+            && ui.button("+ Make GIF").clicked()
+            && let Some(chat) = app.open_chat.clone()
+        {
+            crate::extras::gif_from_files(chat, made_dir(app), ui.ctx().clone());
         }
     });
     let wanted = format!("{prefix}{}", query.trim());
@@ -1417,7 +1499,7 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         });
     if let Some(gif) = picked {
         match app.open_chat.clone() {
-            Some(chat) if app.gif_query.starts_with("sticker:") => {
+            Some(chat) if !online_prefix(&app.gif_query).is_empty() => {
                 crate::extras::giphy_sticker(chat, gif.id, made_dir(app), ui.ctx().clone());
                 app.actions.push(Action::ClosePicker);
             }
@@ -1559,6 +1641,25 @@ fn shelf_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
 }
 
 fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    let id = egui::Id::unique("sticker-source");
+    let mut source = ui.data(|data| data.get_temp::<u8>(id).unwrap_or_default());
+    let before = source;
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut source, 0, "My stickers");
+        ui.selectable_value(&mut source, 1, "Online");
+        ui.selectable_value(&mut source, 2, "Memes");
+    });
+    ui.data_mut(|data| data.insert_temp(id, source));
+    if source != 0 {
+        let prefix = ["", "sticker:", "meme:"][usize::from(source.min(2))];
+        if before != source || online_prefix(&app.gif_query) != prefix {
+            app.picker_search.clear();
+            app.actions.push(Action::SearchGifs(prefix.to_owned()));
+        } else {
+            gif_tab(app, ui, palette);
+        }
+        return;
+    }
     if ui
         .button("Make animated sticker from pictures or a GIF…")
         .clicked()

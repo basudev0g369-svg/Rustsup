@@ -413,6 +413,72 @@ impl Worker {
         });
     }
 
+    pub(super) fn send_status_video(&mut self, attempt: u64, path: PathBuf) {
+        let Some((client, recipients, privacy)) = self.status_send_target(attempt) else {
+            return;
+        };
+        let options = whatsapp_rust::StatusSendOptions::default().with_privacy(privacy);
+        let session = self.account_session;
+        let commands = self.commands.clone();
+        tokio::spawn(async move {
+            let send = async {
+                let data = tokio::fs::read(&path)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let size = data.len() as u64;
+                let video = mp4::Mp4Reader::read_header(std::io::Cursor::new(&data), size)
+                    .map_err(|error| error.to_string())?;
+                let seconds = video.duration().as_secs().max(1) as u32;
+                let (width, height) = video.tracks().get(&1).map_or((480, 480), |track| {
+                    (track.width().into(), track.height().into())
+                });
+                drop(video);
+                // A plain dark card stands in until the video has loaded.
+                let thumbnail = encode_jpeg(&image::DynamicImage::new_rgb8(32, 32), 60)?;
+                let upload = client
+                    .upload(data, MediaType::Video, UploadOptions::default())
+                    .await
+                    .map_err(|error| error.to_string())?;
+                let sent = client
+                    .status()
+                    .send_video(upload, thumbnail, seconds, None, &recipients, options)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                Ok::<_, String>((sent, seconds, size, width, height))
+            }
+            .await;
+            let command = match send {
+                Ok((sent, seconds, size, width, height)) => Command::StatusPosted {
+                    session,
+                    attempt,
+                    id: sent.message_id.to_string(),
+                    content: Content::Video {
+                        caption: None,
+                        seconds: Some(seconds),
+                        gif: false,
+                        note: false,
+                        media: Media {
+                            mime: "video/mp4".to_owned(),
+                            size,
+                            width: Some(width),
+                            height: Some(height),
+                            album: None,
+                            path: Some(path),
+                            state: Default::default(),
+                        },
+                    },
+                    background: None,
+                },
+                Err(error) => Command::StatusFailed {
+                    session,
+                    attempt,
+                    error,
+                },
+            };
+            let _ = commands.send(command);
+        });
+    }
+
     pub(super) fn send_status_image(
         &mut self,
         attempt: u64,

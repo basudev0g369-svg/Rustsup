@@ -23,6 +23,11 @@ pub(crate) mod sticker_import;
 mod sticker_maker;
 pub(crate) mod sticker_store;
 mod worker;
+
+/// Fetches a linked page's banner picture on the calling thread.
+pub(crate) fn link_picture(url: String) -> Option<Vec<u8>> {
+    worker::link_picture(url)
+}
 pub use worker::{PINNED_CHATS, PLUS_PINNED_CHATS, host_owned_presence};
 
 /// Result of a deletion request, without protocol errors crossing the bridge.
@@ -667,6 +672,11 @@ pub enum Command {
     },
     /// Posts a picture status, `path` pointing at the picture; `caption` rides
     /// along with it.
+    /// Posts a video made here as a status.
+    SendStatusVideo {
+        attempt: u64,
+        path: PathBuf,
+    },
     SendStatusImage {
         attempt: u64,
         path: PathBuf,
@@ -686,6 +696,10 @@ pub enum Command {
     /// Downloads a status's picture or video from the post's stored
     /// protobuf: a video once the viewer shows it, either one again after a
     /// failure.
+    /// Lists the followed channels.
+    LoadChannels,
+    /// Reads the latest posts of one channel.
+    LoadChannelPosts(String),
     FetchStatusMedia {
         id: String,
     },

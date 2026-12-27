@@ -3384,6 +3384,18 @@ impl Archive {
         Ok(ids)
     }
 
+    /// Messages still shown as the placeholder named, with their protobuf.
+    pub fn placeholders(&self, what: &str) -> Result<Vec<(String, String, Vec<u8>)>> {
+        let mut statement = self.connection.prepare(
+            "SELECT chat, id, raw FROM messages
+             WHERE raw IS NOT NULL AND instr(content, ?1) > 0",
+        )?;
+        let rows = statement.query_map(params![what], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })?;
+        rows.collect()
+    }
+
     pub fn set_content(
         &self,
         chat: &str,
