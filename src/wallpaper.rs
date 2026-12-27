@@ -793,3 +793,49 @@ mod tests {
             .generation
     }
 }
+
+/// The reader's image, shrunk and blurred once off the UI thread. A small
+/// picture stretched over the window costs no more to draw than a sharp one.
+pub fn paint_blurred(
+    ctx: &egui::Context,
+    painter: &egui::Painter,
+    rect: Rect,
+    path: &std::path::Path,
+    opacity: f32,
+) {
+    type Slot = std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>;
+    let id = egui::Id::unique(("blurred-wallpaper", path));
+    let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
+    let texture = texture.or_else(|| {
+        let slot = ctx.data(|data| data.get_temp::<Slot>(id));
+        let Some(slot) = slot else {
+            let slot = Slot::default();
+            ctx.data_mut(|data| data.insert_temp(id, slot.clone()));
+            let (path, ctx) = (path.to_path_buf(), ctx.clone());
+            std::thread::spawn(move || {
+                let Ok(picture) = image::open(&path) else {
+                    return;
+                };
+                let small = picture.thumbnail(160, 160).blur(4.0).to_rgba8();
+                let size = [small.width() as usize, small.height() as usize];
+                *slot.lock().unwrap_or_else(|p| p.into_inner()) =
+                    Some(egui::ColorImage::from_rgba_unmultiplied(size, &small));
+                ctx.request_repaint();
+            });
+            return None;
+        };
+        let image = slot.lock().unwrap_or_else(|p| p.into_inner()).take()?;
+        let texture = ctx.load_texture("blurred-wallpaper", image, egui::TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
+        Some(texture)
+    });
+    let Some(texture) = texture else {
+        return;
+    };
+    let [w, h] = texture.resolution().map(|side| side.max(1) as f32);
+    let scale = (rect.width() / w).max(rect.height() / h).max(f32::EPSILON);
+    let shown = egui::vec2(rect.width() / (w * scale), rect.height() / (h * scale));
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), shown);
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    painter.image(texture.id(), rect, uv, Color32::from_white_alpha(alpha));
+}

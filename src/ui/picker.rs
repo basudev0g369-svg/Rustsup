@@ -79,6 +79,7 @@ fn picker_height(room: f32) -> f32 {
 const MIN_HEIGHT: f32 = 160.0;
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
+    send_made_stickers(app);
     if app.picker == Some(PickerTab::Emoji) && app.reaction_target.is_none() {
         if app.picker_recent.is_none() {
             app.picker_recent = Some(app.settings.recent_emoji.clone());
@@ -1121,6 +1122,23 @@ mod emoji_tests {
 
 // --- GIFs ---------------------------------------------------------------
 
+fn made_dir(app: &App) -> std::path::PathBuf {
+    app.dirs.cache.join("made-stickers")
+}
+
+/// Sends stickers that finished converting, if their chat is still open.
+fn send_made_stickers(app: &mut App) {
+    for (chat, made) in crate::extras::take_ready() {
+        match made {
+            Ok(path) if app.open_chat.as_ref() == Some(&chat) => {
+                app.actions.push(Action::SendSticker(path));
+            }
+            Ok(_) => {}
+            Err(error) => log::warn!("could not make the sticker: {error}"),
+        }
+    }
+}
+
 fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     // Ask for a key when none is set or GIPHY rejects it.
     let bad_key = app.gif_error.as_ref().is_some_and(|error| error.bad_key);
@@ -1209,10 +1227,46 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         &mut query,
         &search_hint,
     );
+    // Searches as you type, after a short pause so each letter is not a request.
+    let due_id = egui::Id::unique("gif-search-due");
+    let now = ui.input(|input| input.time);
     if query != app.picker_search {
         app.picker_search = query.clone();
+        ui.data_mut(|data| data.insert_temp(due_id, now + 0.4));
     }
+    if let Some(due) = ui.data(|data| data.get_temp::<f64>(due_id)) {
+        if submit {
+            ui.data_mut(|data| data.remove::<f64>(due_id));
+        } else if now >= due {
+            ui.data_mut(|data| data.remove::<f64>(due_id));
+            let prefix = if app.gif_query.starts_with("sticker:") {
+                "sticker:"
+            } else {
+                ""
+            };
+            let wanted = format!("{prefix}{}", query.trim());
+            if wanted != app.gif_query.trim() {
+                app.actions
+                    .push(Action::SearchGifs(format!("{prefix}{query}")));
+            }
+        } else {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(due - now));
+        }
+    }
+    let stickers = app.gif_query.starts_with("sticker:");
+    let prefix = if stickers { "sticker:" } else { "" };
     ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().button_padding = vec2(10.0, 5.0);
+        for (label, on) in [("GIFs", false), ("Stickers", true)] {
+            if ui.selectable_label(stickers == on, label).clicked() && stickers != on {
+                let search = if on { "sticker:" } else { "" };
+                app.picker_search.clear();
+                ui.data_mut(|data| data.remove::<f64>(due_id));
+                app.actions.push(Action::SearchGifs(search.to_owned()));
+            }
+        }
+        ui.separator();
         for (label, search) in [
             ("Trending", ""),
             ("Memes", "meme"),
@@ -1221,19 +1275,23 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             ("Reactions", "reaction"),
         ] {
             if ui
-                .selectable_label(app.gif_query.trim() == search, label)
+                .selectable_label(app.gif_query.trim() == format!("{prefix}{search}"), label)
                 .clicked()
             {
                 app.picker_search = search.to_owned();
-                app.actions.push(Action::SearchGifs(search.to_owned()));
+                ui.data_mut(|data| data.remove::<f64>(due_id));
+                app.actions
+                    .push(Action::SearchGifs(format!("{prefix}{search}")));
             }
         }
     });
-    if submit && (query.trim() != app.gif_query.trim() || app.gif_error.is_some()) {
-        if query.trim() == app.gif_query.trim() && app.gif_next_offset.is_some() {
+    let wanted = format!("{prefix}{}", query.trim());
+    if submit && (wanted != app.gif_query.trim() || app.gif_error.is_some()) {
+        if wanted == app.gif_query.trim() && app.gif_next_offset.is_some() {
             app.actions.push(Action::MoreGifs);
         } else {
-            app.actions.push(Action::SearchGifs(query));
+            app.actions
+                .push(Action::SearchGifs(format!("{prefix}{query}")));
         }
     }
     if app.gif_pending {
@@ -1250,82 +1308,91 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
         theme::paragraph(ui, &error.message, theme::regular(13.0), palette.danger);
     }
     let results = app.gif_results.clone();
-    let columns = 3;
-    let gap = 6.0;
-    let tile_width = (ui.available_width() - gap * (columns as f32 - 1.0)) / columns as f32;
+    let columns = 2;
+    let gap = 8.0;
+    let tile_width = (ui.available_width() - 10.0 - gap) / columns as f32;
     let mut picked = None;
+    // Each result goes under whichever column is shorter.
+    let mut laid = vec![Vec::new(); columns];
+    let mut heights = vec![0.0_f32; columns];
+    for gif in &results {
+        let ratio = (gif.height.max(1) as f32 / gif.width.max(1) as f32).clamp(0.55, 1.6);
+        let column = usize::from(heights[1] < heights[0]);
+        heights[column] += tile_width * ratio + gap;
+        laid[column].push((gif, vec2(tile_width, tile_width * ratio)));
+    }
     egui::ScrollArea::vertical()
         .id_salt("gif-grid")
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(gap, gap);
-            for row in results.chunks(columns) {
-                ui.horizontal(|ui| {
-                    for gif in row {
-                        let ratio =
-                            (gif.height.max(1) as f32 / gif.width.max(1) as f32).clamp(0.5, 1.4);
-                        let size = vec2(tile_width, (tile_width * ratio).min(150.0));
-                        let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-                        if ui.is_rect_visible(rect) {
-                            ui.painter().rect_filled(rect, 6.0, palette.surface);
-                            if !app.gif_pending
-                                && gif.animated.is_none()
-                                && !app.gif_requested.contains(&gif.id)
-                                && let Some((url, extension)) = &gif.animated_source
-                            {
-                                app.actions.push(Action::FetchGifAnimation {
-                                    id: gif.id.clone(),
-                                    url: url.clone(),
-                                    extension: extension.clone(),
-                                });
-                            }
-                            // Visible tiles play; the animation player pauses
-                            // tiles that are off screen. The still stays
-                            // underneath while a preview decodes or fails.
-                            let playing = gif.animated.as_ref().and_then(|path| {
-                                match crate::animation::frame_with_cache(
-                                    ui,
-                                    path,
-                                    rect,
-                                    true,
-                                    gif_animations(),
-                                ) {
-                                    crate::animation::Frame::Ready(texture) => Some(texture),
-                                    _ => None,
+            ui.horizontal_top(|ui| {
+                for column in &laid {
+                    ui.vertical(|ui| {
+                        ui.set_width(tile_width);
+                        for &(gif, size) in column {
+                            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+                            if ui.is_rect_visible(rect) {
+                                ui.painter().rect_filled(rect, 12.0, palette.surface);
+                                if !app.gif_pending
+                                    && gif.animated.is_none()
+                                    && !app.gif_requested.contains(&gif.id)
+                                    && let Some((url, extension)) = &gif.animated_source
+                                {
+                                    app.actions.push(Action::FetchGifAnimation {
+                                        id: gif.id.clone(),
+                                        url: url.clone(),
+                                        extension: extension.clone(),
+                                    });
                                 }
-                            });
-                            if let Some(texture) = playing {
-                                egui::Image::from_texture(egui::load::SizedTexture::new(
-                                    texture.id(),
-                                    texture.resolution_vec2(),
-                                ))
-                                .fit_to_exact_size(size)
-                                .corner_radius(6.0)
-                                .paint_at(ui, rect);
-                            } else if let Some(still) = &gif.still {
-                                widgets::file_image(ui, still)
+                                // Visible tiles play; the animation player pauses
+                                // tiles that are off screen. The still stays
+                                // underneath while a preview decodes or fails.
+                                let playing = gif.animated.as_ref().and_then(|path| {
+                                    match crate::animation::frame_with_cache(
+                                        ui,
+                                        path,
+                                        rect,
+                                        true,
+                                        gif_animations(),
+                                    ) {
+                                        crate::animation::Frame::Ready(texture) => Some(texture),
+                                        _ => None,
+                                    }
+                                });
+                                if let Some(texture) = playing {
+                                    egui::Image::from_texture(egui::load::SizedTexture::new(
+                                        texture.id(),
+                                        texture.resolution_vec2(),
+                                    ))
                                     .fit_to_exact_size(size)
-                                    .corner_radius(6.0)
+                                    .corner_radius(12.0)
                                     .paint_at(ui, rect);
+                                } else if let Some(still) = &gif.still {
+                                    widgets::file_image(ui, still)
+                                        .fit_to_exact_size(size)
+                                        .corner_radius(12.0)
+                                        .paint_at(ui, rect);
+                                }
+                                if response.hovered() {
+                                    ui.painter().rect_stroke(
+                                        rect,
+                                        12.0,
+                                        Stroke::new(2.0, palette.accent),
+                                        egui::StrokeKind::Inside,
+                                    );
+                                }
                             }
-                            if response.hovered() {
-                                ui.painter().rect_stroke(
-                                    rect,
-                                    6.0,
-                                    Stroke::new(2.0, palette.accent),
-                                    egui::StrokeKind::Inside,
-                                );
+                            if response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .clicked()
+                            {
+                                picked = Some(gif.clone());
                             }
                         }
-                        if response
-                            .on_hover_cursor(egui::CursorIcon::PointingHand)
-                            .clicked()
-                        {
-                            picked = Some(gif.clone());
-                        }
-                    }
-                });
-            }
+                    });
+                }
+            });
             if !app.gif_pending && app.gif_next_offset.is_some() {
                 let label = if app.gif_error.is_some() {
                     gettext(app.locale, "Retry")
@@ -1349,7 +1416,13 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             }
         });
     if let Some(gif) = picked {
-        app.actions.push(Action::SendGif(gif));
+        match app.open_chat.clone() {
+            Some(chat) if app.gif_query.starts_with("sticker:") => {
+                crate::extras::giphy_sticker(chat, gif.id, made_dir(app), ui.ctx().clone());
+                app.actions.push(Action::ClosePicker);
+            }
+            _ => app.actions.push(Action::SendGif(gif)),
+        }
     }
 }
 
@@ -1486,6 +1559,13 @@ fn shelf_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
 }
 
 fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    if ui
+        .button("Make animated sticker from pictures or a GIF…")
+        .clicked()
+        && let Some(chat) = app.open_chat.clone()
+    {
+        crate::extras::animated_from_files(chat, made_dir(app), ui.ctx().clone());
+    }
     let locale = app.locale;
     search_box(
         ui,

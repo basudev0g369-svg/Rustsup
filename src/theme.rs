@@ -703,11 +703,11 @@ pub fn apply(ctx: &egui::Context, palette: &Palette) {
     visuals.selection.bg_fill = palette.accent.gamma_multiply(0.35);
     visuals.selection.stroke = Stroke::new(FOCUS_STROKE_WIDTH, palette.focus());
     visuals.window_stroke = Stroke::new(1.0, palette.outline);
-    visuals.window_corner_radius = CornerRadius::same(RADIUS + 2);
-    visuals.menu_corner_radius = CornerRadius::same(RADIUS);
+    visuals.window_corner_radius = CornerRadius::same(18);
+    visuals.menu_corner_radius = CornerRadius::same(14);
     visuals.window_shadow = palette.modal_shadow();
     visuals.popup_shadow = palette.float_shadow();
-    let corner = CornerRadius::same(RADIUS_SMALL + 2);
+    let corner = CornerRadius::same(12);
     for widget in [
         &mut visuals.widgets.inactive,
         &mut visuals.widgets.hovered,

@@ -1810,8 +1810,16 @@ pub const TAIL_WIDTH: f32 = 8.0;
 const TAIL_HEIGHT: f32 = 11.0;
 
 /// The corners of a message bubble: the one its tail leaves is square.
+static CHOSEN_RADIUS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The reader's bubble roundness. Zero keeps the usual one.
+pub fn set_bubble_radius(radius: u8) {
+    CHOSEN_RADIUS.store(radius.min(24), std::sync::atomic::Ordering::Relaxed);
+}
+
 pub fn bubble_corners(tail: Option<Side>) -> CornerRadius {
-    let mut corners = CornerRadius::same(BUBBLE_RADIUS);
+    let chosen = CHOSEN_RADIUS.load(std::sync::atomic::Ordering::Relaxed);
+    let mut corners = CornerRadius::same(if chosen == 0 { BUBBLE_RADIUS } else { chosen });
     match tail {
         Some(Side::Left) => corners.nw = 0,
         Some(Side::Right) => corners.ne = 0,

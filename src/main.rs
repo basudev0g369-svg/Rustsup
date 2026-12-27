@@ -344,7 +344,7 @@ fn run() -> eframe::Result<()> {
         icon: Some("zapfast".into()),
     });
     let (mut settings, settings_loaded) = settings::Settings::load_checked(&dirs.settings_file());
-    zapfast::emoji::use_discord(settings.style.discord_emoji);
+    zapfast::emoji::choose(settings.style.emoji);
     // Before anything imports a sound: follow a moved state folder and delete
     // the copies no setting names. Files of the person's own, saved by
     // releases before these copies, are copied later, off this path. A
@@ -699,7 +699,7 @@ fn native_options(
 ) -> eframe::NativeOptions {
     let default_size = demo_size_arg().unwrap_or([1180.0, 780.0]);
     let viewport = egui::ViewportBuilder::default()
-        .with_title(if demo { "ZapFast Demo" } else { "ZapFast" })
+        .with_title(if demo { "Rustsup Demo" } else { "Rustsup" })
         .with_app_id(if demo {
             "zapfast-demo".to_owned()
         } else {

@@ -24,7 +24,16 @@ pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
 
 /// A rich response as the text it reads as.
 pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
-    let parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
+    let mut parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
+    if parts.is_empty()
+        && let Some(json) = reply
+            .unified_response
+            .as_option()
+            .and_then(|unified| unified.data.as_deref())
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
+    {
+        unified(&json, &mut parts);
+    }
     if parts.is_empty() {
         return Content::Unsupported {
             what: UNREADABLE.to_owned(),
@@ -33,6 +42,34 @@ pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
     Content::Text {
         text: parts.join("\n\n"),
         preview: None,
+    }
+}
+
+/// Gathers the readable strings of a unified response, in document order.
+fn unified(value: &serde_json::Value, parts: &mut Vec<String>) {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => {
+            for (key, field) in fields {
+                match field {
+                    Value::String(text)
+                        if matches!(
+                            key.as_str(),
+                            "text" | "message_text" | "code" | "code_content" | "latex_expression"
+                        ) && !text.trim().is_empty() =>
+                    {
+                        parts.push(text.trim_end().to_owned());
+                    }
+                    _ => unified(field, parts),
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                unified(item, parts);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -96,6 +133,15 @@ fn part(part: &AIRichResponseSubMessage) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_unified_response_reads_as_its_text() {
+        let json =
+            serde_json::json!({"sections": [{"view_model": {"primitive": {"text": "Hello"}}}]});
+        let mut parts = Vec::new();
+        unified(&json, &mut parts);
+        assert_eq!(parts, ["Hello"]);
+    }
     use whatsapp_rust::waproto::whatsapp::{
         AIRichResponseCodeMetadata, AIRichResponseMapMetadata, AIRichResponseTableMetadata,
         ai_rich_response_code_metadata::AIRichResponseCodeBlock,

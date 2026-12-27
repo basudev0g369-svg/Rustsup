@@ -28,6 +28,29 @@ pub enum SendMotion {
     Swoosh,
 }
 
+/// What the side panels are made of when the background runs behind them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PanelEffect {
+    Tinted,
+    /// A blurred copy of the background.
+    #[default]
+    Frosted,
+    /// Blurred, floating, rounded and edged with light.
+    Liquid,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EmojiStyle {
+    #[default]
+    System,
+    /// Twemoji, the set Discord shows.
+    Discord,
+    /// Microsoft's Fluent 3D.
+    ThreeD,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
@@ -53,10 +76,13 @@ pub struct Style {
     pub glow_pulse: bool,
     pub send_motion: SendMotion,
     pub send_seconds: f32,
-    pub viewer_controls_bottom: bool,
+    pub panel_effect: PanelEffect,
+    pub corner_radius: u8,
+    /// The frame around a picture or video, in points.
+    pub media_border: u8,
     pub large_link_banners: bool,
-    /// Twemoji, the emoji Discord shows. Read once at startup.
-    pub discord_emoji: bool,
+    /// Read once at startup.
+    pub emoji: EmojiStyle,
 }
 
 impl Default for Style {
@@ -70,7 +96,7 @@ impl Default for Style {
             dim: 0.0,
             ambient: Ambient::None,
             ambient_speed: 1.0,
-            behind_sidebar: false,
+            behind_sidebar: true,
             panel_opacity: 0.7,
             bubble_opacity: 1.0,
             name_glow: true,
@@ -80,9 +106,11 @@ impl Default for Style {
             glow_pulse: false,
             send_motion: SendMotion::Slide,
             send_seconds: 0.22,
-            viewer_controls_bottom: true,
+            panel_effect: PanelEffect::Frosted,
+            corner_radius: 16,
+            media_border: 3,
             large_link_banners: true,
-            discord_emoji: false,
+            emoji: EmojiStyle::System,
         }
     }
 }
@@ -106,6 +134,19 @@ impl Style {
             color.gamma_multiply(unit(self.panel_opacity).max(0.2))
         } else {
             color
+        }
+    }
+
+    /// The frame of a floating panel, for the liquid effect.
+    pub fn panel_frame(&self, color: Color32) -> egui::Frame {
+        let frame = egui::Frame::new().fill(self.panel_fill(color));
+        if self.behind_sidebar && self.panel_effect == PanelEffect::Liquid {
+            frame
+                .outer_margin(6)
+                .corner_radius(20)
+                .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(55)))
+        } else {
+            frame
         }
     }
 

@@ -17174,13 +17174,17 @@ fn search_gifs(
             bad_key: true,
         });
     }
+    let (kind, query) = match query.strip_prefix("sticker:") {
+        Some(rest) => ("stickers", rest),
+        None => ("gifs", query),
+    };
     let url = if query.trim().is_empty() {
         format!(
-            "https://api.giphy.com/v1/gifs/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
+            "https://api.giphy.com/v1/{kind}/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
         )
     } else {
         format!(
-            "https://api.giphy.com/v1/gifs/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
+            "https://api.giphy.com/v1/{kind}/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
             percent_encode(query.trim())
         )
     };

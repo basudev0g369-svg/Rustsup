@@ -28,10 +28,10 @@ const BUNDLED_VERSION: emojis::EmojiVersion = emojis::EmojiVersion::new(18, 0);
 /// picture everywhere; one the `emojis` list knows before the font does
 /// would show as an empty box, so it is left out.
 pub fn offered(emoji: &emojis::Emoji) -> bool {
-    let newest = if discord() {
-        emojis::EmojiVersion::new(14, 0)
-    } else {
-        BUNDLED_VERSION
+    let newest = match chosen() {
+        EmojiStyle::System => BUNDLED_VERSION,
+        EmojiStyle::Discord => emojis::EmojiVersion::new(14, 0),
+        EmojiStyle::ThreeD => emojis::EmojiVersion::new(15, 0),
     };
     emoji.emoji_version() <= newest
 }
@@ -47,28 +47,41 @@ pub fn lookup(text: &str) -> Option<&'static emojis::Emoji> {
     emojis::get(text).filter(|emoji| offered(emoji))
 }
 
+use crate::style::EmojiStyle;
+
 /// Twemoji 14 (CC BY 4.0), the set Discord shows.
 const TWEMOJI: &[u8] = include_bytes!("../assets/fonts/TwemojiMozilla.ttf");
 
-static DISCORD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Microsoft's Fluent 3D emoji (MIT).
+const FLUENT_3D: &[u8] = include_bytes!("../assets/fonts/Fluent3D.ttf");
 
-/// Chooses Twemoji. Takes effect only before the first emoji is drawn.
-pub fn use_discord(wanted: bool) {
-    DISCORD.store(wanted, std::sync::atomic::Ordering::Relaxed);
+static CHOSEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Chooses the set. Takes effect only before the first emoji is drawn.
+pub fn choose(wanted: EmojiStyle) {
+    CHOSEN.store(wanted as u8, std::sync::atomic::Ordering::Relaxed);
 }
 
-fn discord() -> bool {
-    DISCORD.load(std::sync::atomic::Ordering::Relaxed)
+fn chosen() -> EmojiStyle {
+    match CHOSEN.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => EmojiStyle::Discord,
+        2 => EmojiStyle::ThreeD,
+        _ => EmojiStyle::System,
+    }
 }
 
 fn setup() {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        let discord = discord();
+        let chosen = chosen();
         fastframe_emoji::EmojiSetup::default()
-            // Discord's set stands alone, or the system's would come first.
-            .system(!discord)
-            .bundled(if discord { TWEMOJI } else { BUNDLED })
+            // A chosen set stands alone, or the system's would come first.
+            .system(chosen == EmojiStyle::System)
+            .bundled(match chosen {
+                EmojiStyle::System => BUNDLED,
+                EmojiStyle::Discord => TWEMOJI,
+                EmojiStyle::ThreeD => FLUENT_3D,
+            })
             .synchronous(cfg!(any(test, feature = "demo")))
             .install();
     });

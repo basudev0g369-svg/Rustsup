@@ -19543,7 +19543,7 @@ mod tests {
             &ctx,
             780.0,
             vec![
-                egui::Event::PointerMoved(egui::pos2(search.center().x, search.bottom() + 40.0)),
+                egui::Event::PointerMoved(egui::pos2(search.center().x, search.bottom() + 150.0)),
                 egui::Event::MouseWheel {
                     unit: egui::MouseWheelUnit::Point,
                     delta: egui::vec2(0.0, -1000.0),
@@ -20063,8 +20063,6 @@ mod tests {
             out
         }
         let mut app = app();
-        // The pointer positions below assume the header along the top.
-        app.settings.style.viewer_controls_bottom = false;
         let ctx = egui::Context::default();
         app.attach(&ctx);
         apply_flags(&mut app, Some("preview"));

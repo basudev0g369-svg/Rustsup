@@ -24,8 +24,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         .size_range(260.0..=520.0)
         .show_separator_line(false)
         .frame(
-            Frame::new()
-                .fill(app.settings.style.panel_fill(palette.sidebar()))
+            super::panel_style(app)
+                .panel_frame(palette.sidebar())
                 .inner_margin(Margin::ZERO),
         );
     let response = panel.show(ui, |ui| {
@@ -882,7 +882,7 @@ fn filter_chips(app: &mut App, ui: &mut egui::Ui) {
     // scrolls on.
     // A translucent sidebar would show the fade as a band; the chips are
     // only cut there.
-    if !palette.vibrant() {
+    if !palette.vibrant() && !super::background_behind_panels(app) {
         widgets::fade_hidden_chips(ui, &output, rtl, palette.panel);
     }
     labels::chip_row(app, ui, &palette);
@@ -2724,10 +2724,12 @@ pub(super) fn compact_list(app: &mut App, ui: &mut egui::Ui) {
     if !palette.vibrant() {
         let rect = output.inner_rect;
         let offset = output.state.clamped_offset().y;
-        if offset > 0.5 {
+        if offset > 0.5 && !super::background_behind_panels(app) {
             widgets::fade_top(ui, rect, COMPACT_FADE, palette.rail());
         }
-        if output.content_size.y - offset - rect.height() > 0.5 {
+        if output.content_size.y - offset - rect.height() > 0.5
+            && !super::background_behind_panels(app)
+        {
             widgets::fade_bottom(ui, rect, COMPACT_FADE, palette.rail());
         }
     }

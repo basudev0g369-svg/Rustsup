@@ -66,7 +66,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if reviewing_attachments(app, &chat) {
         ui.painter()
             .rect_filled(ui.available_rect_before_wrap(), 0.0, app.palette.surface);
-    } else if !super::background_behind_panels(app) {
+    } else if !super::background_behind_panels(app)
+        || app.settings.style.panel_effect != crate::style::PanelEffect::Tinted
+    {
         wallpaper::paint(ui, &app.wallpaper());
     }
     // On a vibrant window the messages scroll on under the header, as in
@@ -6388,6 +6390,9 @@ fn bubble_frame(
     if !(show_sender && view.chat.is_group()) && !message.forwarded && opens_with_box(message) {
         margin.top = margin.left;
     }
+    if over_picture && !bare_picture(&palette, message) {
+        margin = Margin::same(view.style.media_border.min(12) as i8);
+    }
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {
         ui.set_max_width(max_width);
         ui.spacing_mut().item_spacing.y = 4.0;
@@ -11516,6 +11521,17 @@ fn preview_card(
             // Include margins in the settled card width.
             let card_width = (width - 16.0).max(0.0);
             ui.set_width(card_width);
+            // A YouTube link that arrived without a picture fetches its own.
+            let video = if thumbnail.is_none() && view.style.large_link_banners {
+                crate::extras::youtube_picture(&preview.url, ui.ctx())
+            } else {
+                None
+            };
+            let thumbnail = thumbnail.or_else(|| {
+                video
+                    .as_ref()
+                    .map(|(id, bytes)| ("youtube", id.as_str(), &bytes[..]))
+            });
             let banner =
                 thumbnail.filter(|(_, _, bytes)| view.style.large_link_banners && is_banner(bytes));
             if let Some((chat, id, bytes)) = banner {

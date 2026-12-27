@@ -194,10 +194,7 @@ impl Destination {
             Self::Archived => {
                 if !self.lit(app) {
                     to_chats(&mut actions);
-                    // The archive opens in the list column, as it did.
-                    if !app.sidebar_visible {
-                        actions.push(Action::ToggleSidebar);
-                    }
+                    // The archive opens in the list column, whether or not it is folded.
                     actions.push(Action::ShowArchived(true));
                 }
             }
@@ -234,7 +231,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 .fill(if title_bar {
                     egui::Color32::TRANSPARENT
                 } else {
-                    app.settings.style.panel_fill(palette.rail())
+                    super::panel_style(app).panel_fill(palette.rail())
                 })
                 .inner_margin(Margin::ZERO),
         );
@@ -244,10 +241,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
             // would show both.
             let rect = ui.max_rect();
             let (bar, rest) = rect.split_top_bottom_at_y(rect.top() + theme::TOP_BAR_HEIGHT);
-            ui.painter()
-                .rect_filled(bar, 0.0, app.settings.style.panel_fill(palette.sidebar()));
-            ui.painter()
-                .rect_filled(rest, 0.0, app.settings.style.panel_fill(palette.rail()));
+            ui.painter().rect_filled(
+                bar,
+                0.0,
+                super::panel_style(app).panel_fill(palette.sidebar()),
+            );
+            ui.painter().rect_filled(
+                rest,
+                0.0,
+                super::panel_style(app).panel_fill(palette.rail()),
+            );
         }
         // The avatars keep the spacing they always had; the rest is tight.
         let row_gap = ui.spacing().item_spacing.y;
@@ -687,7 +690,8 @@ mod tests {
         app.sidebar_visible = false;
         assert!(matches!(
             Destination::Archived.actions(&app).as_slice(),
-            [Action::ToggleSidebar, Action::ShowArchived(true)]
+            // A folded list stays folded and shows the archive's avatars.
+            [Action::ShowArchived(true)]
         ));
         app.sidebar_visible = true;
         app.show_archived = true;

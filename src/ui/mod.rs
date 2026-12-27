@@ -32,6 +32,7 @@ pub mod picker;
 pub mod polls;
 pub mod rail;
 pub mod settings;
+pub mod studio;
 pub mod update;
 pub mod updates;
 mod viewfinder;
@@ -126,6 +127,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     focus::finish(ctx, main_navigation);
     update::show(app, ctx);
     picker::show(app, ctx);
+    studio::show(app, ctx);
     dialogs::show(app, ctx);
     image_preview::show(app, ctx);
     image_preview::show_sticker(app, ctx);
@@ -190,9 +192,38 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     }
     let crowded = app.info_visible()
         && ui.available_width() - list_width < pane::INFO_MIN + pane::INFO_CONVERSATION_MIN;
+    // Layout tests share this process-wide value, so they keep the usual one.
+    if !cfg!(test) {
+        widgets::set_bubble_radius(app.settings.style.corner_radius);
+    }
+    // Slower than egui's twelfth of a second, so hovers and panels ease.
+    ui.ctx().all_styles_mut(|style| style.animation_time = 0.16);
     if background_behind_panels(app) {
         // Painted first, so the panels and the conversation lie over it.
-        crate::wallpaper::paint_rect(ui, ui.max_rect(), &app.wallpaper());
+        // The conversation draws it sharp again over its own part.
+        let rect = ui.max_rect();
+        let style = app.settings.style;
+        let mut look = app.wallpaper();
+        if style.panel_effect == crate::style::PanelEffect::Tinted {
+            crate::wallpaper::paint_rect(ui, rect, &look);
+        } else {
+            let painter = ui.painter().with_clip_rect(rect);
+            painter.rect_filled(rect, 0.0, look.color);
+            if style.gradient {
+                style.paint_gradient(ui.ctx(), &painter, rect);
+            }
+            if let Some(path) = &app.settings.wallpaper_image {
+                crate::wallpaper::paint_blurred(
+                    ui.ctx(),
+                    &painter,
+                    rect,
+                    path,
+                    style.image_opacity,
+                );
+            }
+            look.style.ambient = crate::style::Ambient::None;
+            look.style.paint_over(ui.ctx(), &painter, rect);
+        }
     }
     if macos_title_strip(app, ui.ctx()) {
         title_strip(app, ui);
@@ -372,9 +403,19 @@ fn central_background(app: &App) -> egui::Color32 {
     }
 }
 
+/// The look the side panels are drawn with: solid when nothing lies behind.
+pub(crate) fn panel_style(app: &App) -> crate::style::Style {
+    let mut style = app.settings.style;
+    style.behind_sidebar = background_behind_panels(app);
+    style
+}
+
 /// Whether one background runs across the whole window.
 pub(crate) fn background_behind_panels(app: &App) -> bool {
-    app.settings.style.behind_sidebar && app.page == Page::Chats && !app.palette.vibrant()
+    app.settings.style.behind_sidebar
+        && (app.settings.wallpaper_image.is_some() || app.settings.style.gradient)
+        && !matches!(app.page, Page::Settings | Page::Wallpaper)
+        && !app.palette.vibrant()
 }
 
 fn central_frame(app: &App) -> Frame {
@@ -399,9 +440,13 @@ fn central_frame(app: &App) -> Frame {
         && app.pending.is_empty()
         && !app.palette.vibrant()
         && background.a() == 255;
+    let behind = background_behind_panels(app);
     Frame::new()
         .fill(
-            if conversation_covers_panel || background_behind_panels(app) {
+            if behind && (app.page == Page::Updates || app.current_chat().is_none()) {
+                // An empty pane is tinted, so its words stay readable.
+                app.settings.style.panel_fill(background)
+            } else if conversation_covers_panel || behind {
                 egui::Color32::TRANSPARENT
             } else {
                 background

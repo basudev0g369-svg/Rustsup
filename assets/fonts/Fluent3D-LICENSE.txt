@@ -1,0 +1,3 @@
+
+Fluent3D.ttf is built from the images of @lobehub/fluent-emoji-3d 1.1.0.
+Fluent Emoji, copyright Microsoft Corporation, MIT License.

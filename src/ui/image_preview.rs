@@ -101,11 +101,11 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
             // it would be a nameless first stop, before Close.
             let (_, backdrop) = ui.allocate_exact_size(window.size(), Sense::CLICK);
             let (mut header_rect, mut stage, mut strip_rect) = panes(window, strip);
-            if app.settings.style.viewer_controls_bottom {
-                // The controls leave the window buttons' row alone.
-                let top = theme::caption_footprint(ui.ctx()).height;
-                (header_rect, stage, strip_rect) = panes_controls_below(window, strip, top);
-                super::caption_drag(ui, window.with_max_y(stage.min.y));
+            let top = theme::caption_footprint(ui.ctx()).height;
+            if top > 0.0 {
+                super::caption_drag(ui, window.with_max_y(window.min.y + top));
+                (header_rect, stage, strip_rect) =
+                    panes(window.with_min_y(window.min.y + top), strip);
             }
 
             // Inset from the window's edges, so the title clears the left
@@ -228,22 +228,6 @@ fn panes(window: Rect, strip: bool) -> (Rect, Rect, Rect) {
     };
     let stage = Rect::from_min_max(
         pos2(window.min.x, header.max.y),
-        pos2(window.max.x, strip_rect.min.y),
-    );
-    (header, stage, strip_rect)
-}
-
-/// The same panes with the header along the bottom, under the album strip,
-/// leaving `top` points free for the window's own buttons.
-fn panes_controls_below(window: Rect, strip: bool, top: f32) -> (Rect, Rect, Rect) {
-    let header = Rect::from_min_max(pos2(window.min.x, window.max.y - HEADER), window.max);
-    let strip_height = if strip { STRIP } else { 0.0 };
-    let strip_rect = Rect::from_min_max(
-        pos2(window.min.x, header.min.y - strip_height),
-        pos2(window.max.x, header.min.y),
-    );
-    let stage = Rect::from_min_max(
-        pos2(window.min.x, window.min.y + top),
         pos2(window.max.x, strip_rect.min.y),
     );
     (header, stage, strip_rect)
@@ -3659,8 +3643,6 @@ mod tests {
             crate::paths::AppDirs::under(dir.path()),
             crate::settings::Settings::default(),
         );
-        // This test measures the header in its place along the top.
-        app.settings.style.viewer_controls_bottom = false;
         let photo = dir.path().join("sunset.png");
         image::RgbImage::from_pixel(64, 48, image::Rgb([80, 120, 160]))
             .save(&photo)
