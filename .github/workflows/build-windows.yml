@@ -13,18 +13,24 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 120
     env:
-      # Optional repository secret; without it the app asks for a GIPHY key.
       ZAPFAST_GIPHY_KEY: ${{ secrets.ZAPFAST_GIPHY_KEY }}
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      # rust-toolchain.toml picks the exact compiler version.
       - run: cargo build --locked --release
         env:
-          # No Visual C++ redistributable needed to run the exe.
           RUSTFLAGS: -C target-feature=+crt-static
       - uses: actions/upload-artifact@v7
         with:
           name: zapfast-windows-x64
           path: target/release/zapfast.exe
+          if-no-files-found: error
+      - name: Make the installer
+        run: |
+          choco install innosetup -y --no-progress
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" packaging\windows\rustsup.iss
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Rustsup-installer
+          path: dist/Rustsup-Setup.exe
           if-no-files-found: error
