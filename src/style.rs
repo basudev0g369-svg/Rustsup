@@ -63,6 +63,9 @@ pub enum Clock {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Style {
+    /// Which defaults these options were saved against.
+    #[serde(default)]
+    pub version: u8,
     pub clock: Clock,
     pub gradient: bool,
     pub gradient_from: [u8; 3],
@@ -112,9 +115,9 @@ impl Default for Style {
             ambient: Ambient::None,
             ambient_speed: 1.0,
             behind_sidebar: true,
-            panel_opacity: 0.7,
+            panel_opacity: 0.8,
             bubble_opacity: 1.0,
-            name_glow: true,
+            name_glow: false,
             glow_strength: 0.6,
             glow_custom: false,
             glow_color: [190, 120, 255],
@@ -122,12 +125,13 @@ impl Default for Style {
             send_motion: SendMotion::Slide,
             send_seconds: 0.22,
             panel_effect: PanelEffect::Frosted,
-            corner_radius: 16,
-            media_border: 3,
+            corner_radius: 10,
+            media_border: 0,
             large_link_banners: true,
+            version: VERSION,
             clock: Clock::Twelve,
-            tail_every: true,
-            sticker_outline: true,
+            tail_every: false,
+            sticker_outline: false,
             sharp_links: true,
             emoji: EmojiStyle::System,
         }
@@ -146,7 +150,24 @@ fn unit(value: f32) -> f32 {
     }
 }
 
+/// Raised when the default look changes enough to replace saved choices.
+const VERSION: u8 = 2;
+
 impl Style {
+    /// Returns an earlier build's saved look to the usual WhatsApp one,
+    /// keeping the choices that are not decoration.
+    pub fn upgrade(&mut self) {
+        if self.version < VERSION {
+            *self = Self {
+                clock: self.clock,
+                emoji: self.emoji,
+                dim: self.dim,
+                image_opacity: self.image_opacity,
+                ..Self::default()
+            };
+        }
+    }
+
     /// A side panel's fill, see-through when the background runs behind it.
     pub fn panel_fill(&self, color: Color32) -> Color32 {
         if self.behind_sidebar {
@@ -337,7 +358,8 @@ mod tests {
 
     #[test]
     fn older_settings_take_the_defaults() {
-        let style: Style = serde_json::from_str("{}").unwrap();
+        let mut style: Style = serde_json::from_str("{}").unwrap();
+        style.upgrade();
         assert_eq!(style, Style::default());
     }
 }

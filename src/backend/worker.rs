@@ -17302,69 +17302,86 @@ fn search_gifs(
             bad_key: true,
         });
     }
-    // Memes are searched among GIFs and sent as stickers.
-    let (kind, query) = if let Some(rest) = query.strip_prefix("sticker:") {
-        ("stickers", rest)
-    } else {
-        ("gifs", query.strip_prefix("meme:").unwrap_or(query))
+    // "all:" searches stickers and GIFs together, to be sent as stickers.
+    let (kinds, query): (&[&str], &str) = match query.strip_prefix("all:") {
+        Some(rest) => (&["stickers", "gifs"], rest),
+        None => (&["gifs"], query),
     };
-    let url = if query.trim().is_empty() {
-        format!(
-            "https://api.giphy.com/v1/{kind}/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
-        )
-    } else {
-        format!(
-            "https://api.giphy.com/v1/{kind}/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
-            percent_encode(query.trim())
-        )
-    };
-    let body = match crate::proxy::agent()
-        .get(&url)
-        .config()
-        .timeout_global(Some(GIF_TIMEOUT))
-        .build()
-        .call()
-    {
-        Ok(mut response) => response.body_mut().read_to_string().map_err(|error| {
+    let mut total = None;
+    let mut fetch = |kind: &str| -> Result<Vec<serde_json::Value>, GifError> {
+        let url = if query.trim().is_empty() {
+            format!(
+                "https://api.giphy.com/v1/{kind}/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
+            )
+        } else {
+            format!(
+                "https://api.giphy.com/v1/{kind}/search?api_key={key}&q={}&limit=24&offset={offset}&rating=pg-13",
+                percent_encode(query.trim())
+            )
+        };
+        let body = match crate::proxy::agent()
+            .get(&url)
+            .config()
+            .timeout_global(Some(GIF_TIMEOUT))
+            .build()
+            .call()
+        {
+            Ok(mut response) => response.body_mut().read_to_string().map_err(|error| {
+                plain(
+                    crate::i18n::gettext(locale, "GIPHY request failed: {error}")
+                        .replace("{error}", &error.to_string()),
+                )
+            })?,
+            // Treat 401 and 403 as API-key failures for the picker.
+            Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
+                return Err(GifError {
+                    message: crate::i18n::gettext(
+                        locale,
+                        "GIPHY rejected the API key (error {code}).",
+                    )
+                    .replace("{code}", &code.to_string()),
+                    bad_key: true,
+                });
+            }
+            Err(error) => {
+                return Err(plain(
+                    crate::i18n::gettext(locale, "GIPHY request failed: {error}")
+                        .replace("{error}", &error.to_string()),
+                ));
+            }
+        };
+        let json: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
             plain(
-                crate::i18n::gettext(locale, "GIPHY request failed: {error}")
+                crate::i18n::gettext(locale, "Invalid GIPHY response: {error}")
                     .replace("{error}", &error.to_string()),
             )
-        })?,
-        // Treat 401 and 403 as API-key failures for the picker.
-        Err(ureq::Error::StatusCode(code @ (401 | 403))) => {
+        })?;
+        if let Some(message) = json["meta"]["msg"].as_str()
+            && let Some(status) = json["meta"]["status"]
+                .as_u64()
+                .filter(|status| *status >= 400)
+        {
             return Err(GifError {
-                message: crate::i18n::gettext(locale, "GIPHY rejected the API key (error {code}).")
-                    .replace("{code}", &code.to_string()),
-                bad_key: true,
+                message: crate::i18n::gettext(locale, "GIPHY: {message}")
+                    .replace("{message}", message),
+                bad_key: status == 401 || status == 403,
             });
         }
-        Err(error) => {
-            return Err(plain(
-                crate::i18n::gettext(locale, "GIPHY request failed: {error}")
-                    .replace("{error}", &error.to_string()),
-            ));
-        }
+        total = total.max(json["pagination"]["total_count"].as_u64());
+        json["data"]
+            .as_array()
+            .cloned()
+            .ok_or_else(|| plain("GIPHY response contained no results".to_owned()))
     };
-    let json: serde_json::Value = serde_json::from_str(&body).map_err(|error| {
-        plain(
-            crate::i18n::gettext(locale, "Invalid GIPHY response: {error}")
-                .replace("{error}", &error.to_string()),
-        )
-    })?;
-    if let Some(message) = json["meta"]["msg"].as_str()
-        && let Some(status) = json["meta"]["status"]
-            .as_u64()
-            .filter(|status| *status >= 400)
-    {
-        return Err(GifError {
-            message: crate::i18n::gettext(locale, "GIPHY: {message}").replace("{message}", message),
-            bad_key: status == 401 || status == 403,
-        });
+    let mut lists = Vec::new();
+    for kind in kinds {
+        lists.push(fetch(kind)?);
     }
-    let data = json["data"]
-        .as_array()
-        .ok_or_else(|| plain("GIPHY response contained no results".to_owned()))?;
+    // Taken in turn, so both kinds show on the first screen.
+    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
+    let data: Vec<&serde_json::Value> = (0..longest)
+        .flat_map(|index| lists.iter().filter_map(move |list| list.get(index)))
+        .collect();
     std::fs::create_dir_all(dir).map_err(|error| plain(error.to_string()))?;
     let mut gifs: Vec<GifResult> = data
         .iter()
@@ -17445,12 +17462,8 @@ fn search_gifs(
     });
     Ok(GifPage {
         gifs: gifs.into_iter().map(|(gif, _, _)| gif).collect(),
-        next_offset: gif_next_offset(
-            query,
-            offset,
-            data.len(),
-            json["pagination"]["total_count"].as_u64(),
-        ),
+        // Both catalogues page together, so the offset moves by one page.
+        next_offset: gif_next_offset(query, offset, longest, total),
     })
 }
 

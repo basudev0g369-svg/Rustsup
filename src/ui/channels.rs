@@ -35,15 +35,34 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             .request_repaint_after(std::time::Duration::from_millis(400));
     }
     for channel in channels.iter().flatten() {
-        let row = ui
-            .horizontal(|ui| {
-                ui.add_space(14.0);
-                widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None);
-                ui.add(egui::Label::new(&channel.name).truncate().selectable(false));
-                ui.add_space(ui.available_width());
-            })
-            .response
-            .interact(egui::Sense::click());
+        // The same height, picture and text places as a row in Chats.
+        let (rect, row) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 72.0), egui::Sense::click());
+        if row.hovered() {
+            ui.painter()
+                .rect_filled(rect, 10.0, ui.visuals().widgets.hovered.weak_bg_fill);
+        }
+        let picture = egui::Rect::from_center_size(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            egui::vec2(49.0, 49.0),
+        );
+        let mut place = ui.new_child(egui::UiBuilder::new().max_rect(picture));
+        widgets::avatar(&mut place, &palette, &channel.name, &channel.id, 49.0, None);
+        let words = egui::Rect::from_min_max(
+            egui::pos2(picture.right() + 14.0, rect.top() + 14.0),
+            egui::pos2(rect.right() - 12.0, rect.bottom() - 10.0),
+        );
+        let mut place = ui.new_child(egui::UiBuilder::new().max_rect(words));
+        for (text, font, color) in [
+            (channel.name.as_str(), theme::semibold(15.0), palette.text),
+            ("Channel", theme::regular(13.0), palette.secondary),
+        ] {
+            place.add(
+                egui::Label::new(egui::RichText::new(text).font(font).color(color))
+                    .truncate()
+                    .selectable(false),
+            );
+        }
         if row.clicked() {
             app.backend
                 .send(Command::LoadChannelPosts(channel.id.clone()));
@@ -52,7 +71,8 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     }
 }
 
-pub fn show_posts(ctx: &egui::Context) {
+pub fn show_posts(app: &App, ctx: &egui::Context) {
+    let app_palette = app.palette;
     let Some(channel) = ctx.data(|data| data.get_temp::<extras::Channel>(open_id())) else {
         return;
     };
@@ -74,11 +94,11 @@ pub fn show_posts(ctx: &egui::Context) {
                 .show(ui, |ui| {
                     for post in posts.iter().flatten() {
                         egui::Frame::new()
-                            .fill(ui.visuals().faint_bg_color)
-                            .corner_radius(14)
-                            .inner_margin(12)
+                            .fill(app_palette.bubble_in)
+                            .corner_radius(10)
+                            .inner_margin(10)
                             .show(ui, |ui| {
-                                ui.set_width(ui.available_width());
+                                ui.set_max_width(360.0);
                                 ui.label(post);
                             });
                     }

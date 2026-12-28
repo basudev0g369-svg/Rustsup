@@ -130,7 +130,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     update::show(app, ctx);
     picker::show(app, ctx);
     studio::show(app, ctx);
-    channels::show_posts(ctx);
+    channels::show_posts(app, ctx);
     restart::show(app, ctx);
     dialogs::show(app, ctx);
     image_preview::show(app, ctx);
@@ -229,7 +229,7 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
             if style.gradient {
                 style.paint_gradient(ui.ctx(), &painter, rect);
             }
-            if let Some(path) = &app.settings.wallpaper_image {
+            if let Some(path) = &app.account().settings.wallpaper_image {
                 crate::wallpaper::paint_blurred(
                     ui.ctx(),
                     &painter,
@@ -430,7 +430,7 @@ pub(crate) fn panel_style(app: &App) -> crate::style::Style {
 /// Whether one background runs across the whole window.
 pub(crate) fn background_behind_panels(app: &App) -> bool {
     app.settings.style.behind_sidebar
-        && (app.settings.wallpaper_image.is_some() || app.settings.style.gradient)
+        && (app.account().settings.wallpaper_image.is_some() || app.settings.style.gradient)
         && !matches!(app.page, Page::Settings | Page::Wallpaper)
         && !app.palette.vibrant()
 }

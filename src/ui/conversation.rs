@@ -6405,7 +6405,7 @@ fn bubble_frame(
     if !(show_sender && view.chat.is_group()) && !message.forwarded && opens_with_box(message) {
         margin.top = margin.left;
     }
-    if over_picture && !bare_picture(&palette, message) {
+    if over_picture && view.style.media_border > 0 && !bare_picture(&palette, message) {
         margin = Margin::same(view.style.media_border.min(12) as i8);
     }
     let inner = Frame::new().inner_margin(margin).show(ui, |ui| {

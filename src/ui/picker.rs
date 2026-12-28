@@ -54,8 +54,12 @@ pub(crate) fn gif_animations() -> egui::Id {
 }
 
 /// Whether the GIF tab is what the picker draws this pass.
-fn gif_tab_shown(app: &App) -> bool {
-    app.picker == Some(PickerTab::Gifs)
+/// Whether search results are on screen: the GIF tab, or the sticker tab's
+/// search, which draws the same grid.
+fn gif_tab_shown(app: &App, ctx: &egui::Context) -> bool {
+    let searching = app.picker == Some(PickerTab::Stickers)
+        && ctx.data(|data| data.get_temp::<u8>(sticker_source_id())) == Some(1);
+    (app.picker == Some(PickerTab::Gifs) || searching)
         && app.reaction_target.is_none()
         && !app.app_lock.is_locked()
 }
@@ -64,7 +68,7 @@ fn gif_tab_shown(app: &App) -> bool {
 /// caller, so they would never reach another idle sweep. Called before the
 /// lock screen's early return, since a locked app draws no picker either.
 pub fn release_gif_animations(app: &App, ctx: &egui::Context) {
-    if !gif_tab_shown(app) {
+    if !gif_tab_shown(app, ctx) {
         crate::animation::release(ctx, gif_animations());
     }
 }
@@ -1124,10 +1128,8 @@ mod emoji_tests {
 
 /// Which online search a query belongs to.
 fn online_prefix(query: &str) -> &'static str {
-    if query.starts_with("sticker:") {
-        "sticker:"
-    } else if query.starts_with("meme:") {
-        "meme:"
+    if query.starts_with("all:") {
+        "all:"
     } else {
         ""
     }
@@ -1342,6 +1344,9 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     }
     let prefix = online_prefix(&app.gif_query);
     ui.horizontal_wrapped(|ui| {
+        if !prefix.is_empty() {
+            return;
+        }
         ui.spacing_mut().button_padding = vec2(10.0, 5.0);
         for (label, search) in [
             ("Trending", ""),
@@ -1640,18 +1645,22 @@ fn shelf_hint(ui: &mut egui::Ui, palette: &Palette, text: &str) {
     });
 }
 
+/// Where the sticker tab keeps whether it shows saved stickers or a search.
+fn sticker_source_id() -> egui::Id {
+    egui::Id::unique("sticker-source")
+}
+
 fn sticker_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
-    let id = egui::Id::unique("sticker-source");
+    let id = sticker_source_id();
     let mut source = ui.data(|data| data.get_temp::<u8>(id).unwrap_or_default());
     let before = source;
     ui.horizontal(|ui| {
         ui.selectable_value(&mut source, 0, "My stickers");
-        ui.selectable_value(&mut source, 1, "Online");
-        ui.selectable_value(&mut source, 2, "Memes");
+        ui.selectable_value(&mut source, 1, "Search");
     });
     ui.data_mut(|data| data.insert_temp(id, source));
     if source != 0 {
-        let prefix = ["", "sticker:", "meme:"][usize::from(source.min(2))];
+        let prefix = "all:";
         if before != source || online_prefix(&app.gif_query) != prefix {
             app.picker_search.clear();
             app.actions.push(Action::SearchGifs(prefix.to_owned()));

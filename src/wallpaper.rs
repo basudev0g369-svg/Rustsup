@@ -813,7 +813,11 @@ pub fn paint_blurred(
             ctx.data_mut(|data| data.insert_temp(id, slot.clone()));
             let (path, ctx) = (path.to_path_buf(), ctx.clone());
             std::thread::spawn(move || {
-                let Ok(picture) = image::open(&path) else {
+                let Some(picture) = image::ImageReader::open(&path)
+                    .ok()
+                    .and_then(|reader| reader.with_guessed_format().ok())
+                    .and_then(|reader| reader.decode().ok())
+                else {
                     return;
                 };
                 let small = picture.thumbnail(160, 160).blur(4.0).to_rgba8();

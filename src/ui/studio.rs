@@ -136,7 +136,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
             slider(ui, "Bubble roundness", &mut radius, 4.0..=24.0);
             style.corner_radius = radius.round() as u8;
             let mut border = f32::from(style.media_border);
-            slider(ui, "Photo and video frame", &mut border, 0.0..=10.0);
+            slider(ui, "Photo frame (0 = usual)", &mut border, 0.0..=10.0);
             style.media_border = border.round() as u8;
             slider(ui, "Bubble opacity", &mut style.bubble_opacity, 0.2..=1.0);
             ui.label("Clock");
@@ -238,7 +238,7 @@ pub fn preview(app: &mut App, ui: &mut egui::Ui, height: f32) {
         (side, 0)
     };
     if style.behind_sidebar && style.panel_effect != PanelEffect::Tinted {
-        if let Some(path) = &app.settings.wallpaper_image {
+        if let Some(path) = &app.account().settings.wallpaper_image {
             crate::wallpaper::paint_blurred(
                 ui.ctx(),
                 &painter.with_clip_rect(side),
