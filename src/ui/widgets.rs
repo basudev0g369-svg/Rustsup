@@ -1183,7 +1183,7 @@ pub fn menu_frame(palette: &Palette) -> egui::Frame {
     egui::Frame::new()
         .fill(palette.overlay)
         .stroke(Stroke::new(1.0, palette.outline))
-        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .corner_radius(CornerRadius::same(14))
         .inner_margin(egui::Margin::same(6))
         .shadow(palette.float_shadow())
 }
@@ -1512,6 +1512,23 @@ pub fn row_card(row: Rect) -> Rect {
 /// hovered plates look as the selected and hovered chat rows do.
 pub fn highlight_card(ui: &Ui, palette: &Palette, card: Rect, color: Color32) {
     let radius = CornerRadius::same(theme::RADIUS + 2);
+    if crate::style::glass_on(ui.ctx()) {
+        // The chosen row is a brighter pane than the hovered one.
+        let (fill, edge) = if color == palette.surface_active {
+            (34, 80)
+        } else {
+            (18, 36)
+        };
+        ui.painter()
+            .rect_filled(card, 16.0, Color32::from_white_alpha(fill));
+        ui.painter().rect_stroke(
+            card,
+            16.0,
+            egui::Stroke::new(1.0, Color32::from_white_alpha(edge)),
+            egui::StrokeKind::Inside,
+        );
+        return;
+    }
     // Over a vibrant window's material, a flat tint: the selected row
     // stronger than the one under the pointer.
     if palette.vibrant() {
@@ -1972,6 +1989,13 @@ pub fn chip(ui: &mut Ui, palette: &Palette, label: &str) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
     if ui.is_rect_visible(rect) {
         let radius = CornerRadius::from(rect.height() / 2.0);
+        if let Some(pane) = crate::style::glass(ui.ctx(), rect, rect.height() / 2.0, palette.panel)
+        {
+            ui.painter().add(pane);
+            ui.painter()
+                .galley(rect.center() - galley.size() / 2.0, galley, palette.text);
+            return response;
+        }
         if palette.vibrant() {
             // Glass over a vibrant conversation, as the header's.
             ui.painter().rect_filled(rect, radius, palette.glass());

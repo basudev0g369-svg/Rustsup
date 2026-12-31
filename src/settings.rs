@@ -499,6 +499,8 @@ pub struct Settings {
     pub wallpaper_image: Option<std::path::PathBuf>,
     /// Background, glow, send animation and the other look options.
     pub style: crate::style::Style,
+    /// The reader's own ringtone file.
+    pub call_ringtone_file: Option<std::path::PathBuf>,
     /// Last open chat, restored at startup.
     pub last_chat: Option<String>,
     /// The hint bar under the composer, hidden with its × and shown again
@@ -733,6 +735,7 @@ impl Default for Settings {
             dark_wallpaper_color: WallpaperColor::Theme,
             wallpaper_image: None,
             style: crate::style::Style::default(),
+            call_ringtone_file: None,
             last_chat: None,
             show_shortcut_hints: true,
             recent_emoji: Vec::new(),

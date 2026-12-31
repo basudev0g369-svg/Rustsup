@@ -15,6 +15,7 @@ enum Tab {
     Chat,
     Motion,
     Emoji,
+    Calls,
 }
 
 fn open_id() -> egui::Id {
@@ -54,6 +55,7 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                     (Tab::Chat, "Messages"),
                     (Tab::Motion, "Motion"),
                     (Tab::Emoji, "Emoji"),
+                    (Tab::Calls, "Calls"),
                 ],
             );
             ui.data_mut(|data| data.insert_temp(tab_id, tab));
@@ -100,7 +102,74 @@ fn color(ui: &mut egui::Ui, label: &str, value: &mut [u8; 3]) {
     });
 }
 
+fn call_controls(app: &mut App, ui: &mut egui::Ui) {
+    use crate::call_tones::Ring;
+    if let Some(path) = crate::extras::take_ringtone() {
+        app.settings.call_ringtone_file = Some(path);
+        app.settings.style.ring = Ring::File;
+        app.actions.push(Action::SettingsChanged);
+    }
+    ui.label("Incoming call sound");
+    chips(
+        ui,
+        &mut app.settings.style.ring,
+        &[
+            (Ring::Classic, "Classic"),
+            (Ring::Bubbly, "Bubbly"),
+            (Ring::Marimba, "Marimba"),
+            (Ring::Pulse, "Pulse"),
+            (Ring::File, "My file"),
+        ],
+    );
+    ui.horizontal(|ui| {
+        if ui.button("Choose a sound file…").clicked() {
+            crate::extras::pick_ringtone(ui.ctx().clone());
+        }
+        if ui.button("▶ Try it").clicked() {
+            crate::call_tones::choose(
+                app.settings.style.ring,
+                app.settings.call_ringtone_file.as_deref(),
+            );
+            crate::call_tones::preview();
+        }
+    });
+    ui.checkbox(
+        &mut app.settings.style.mute_sounds,
+        "Mute and unmute sounds",
+    );
+    let id = egui::Id::unique("recording-mute-key");
+    let mut recording = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    ui.horizontal(|ui| {
+        ui.label("Mute keybind");
+        let label = if recording {
+            "Press the keys…".to_owned()
+        } else {
+            app.settings.style.mute_key.label()
+        };
+        if ui.button(label).clicked() {
+            recording = true;
+        }
+        if ui.button("Clear").clicked() {
+            app.settings.style.mute_key.key = 0;
+            recording = false;
+        }
+    });
+    if recording && let Some(bind) = crate::hotkey::Bind::pressed(ui.ctx()) {
+        app.settings.style.mute_key = bind;
+        recording = false;
+    }
+    ui.data_mut(|data| data.insert_temp(id, recording));
+    ui.checkbox(
+        &mut app.settings.style.mini_call,
+        "Closing during a call leaves a small call window",
+    );
+}
+
 fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
+    if tab == Tab::Calls {
+        call_controls(app, ui);
+        return;
+    }
     let wallpaper = &mut app.actions;
     let style = &mut app.settings.style;
     match tab {
@@ -193,6 +262,7 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
             );
             slider(ui, "Seconds", &mut style.send_seconds, 0.08..=1.0);
         }
+        Tab::Calls => {}
         Tab::Emoji => {
             chips(
                 ui,

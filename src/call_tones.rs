@@ -60,6 +60,142 @@ pub enum Tone {
 }
 
 /// The call tone playing now, if any. At most one plays at a time.
+/// The sound of an incoming call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ring {
+    #[default]
+    Classic,
+    Bubbly,
+    Marimba,
+    Pulse,
+    /// An audio file of the reader's.
+    File,
+}
+
+static CHOSEN: std::sync::Mutex<(Ring, Option<std::path::PathBuf>)> =
+    std::sync::Mutex::new((Ring::Classic, None));
+
+fn chosen() -> (Ring, Option<std::path::PathBuf>) {
+    CHOSEN.lock().unwrap_or_else(|p| p.into_inner()).clone()
+}
+
+pub fn choose(ring: Ring, file: Option<&std::path::Path>) {
+    let mut chosen = CHOSEN.lock().unwrap_or_else(|p| p.into_inner());
+    if chosen.0 != ring || chosen.1.as_deref() != file {
+        *chosen = (ring, file.map(std::path::Path::to_path_buf));
+    }
+}
+
+/// Short bell notes: when each starts, its pitch and how fast it dies.
+fn notes(seconds: f32, notes: &[(f32, f32)], decay: f32) -> Vec<f32> {
+    let rate = RATE as f32;
+    let mut samples = vec![0.0f32; (seconds * rate) as usize];
+    for &(start, frequency) in notes {
+        let first = (start * rate) as usize;
+        for (offset, sample) in samples[first..]
+            .iter_mut()
+            .take((0.5 * rate) as usize)
+            .enumerate()
+        {
+            let t = offset as f32 / rate;
+            let envelope = (t / 0.008).min(1.0) * (-t / decay).exp() * edge(t, 0.5);
+            let phase = TAU * frequency * t;
+            *sample += 0.2 * envelope * (phase.sin() + 0.2 * (2.0 * phase).sin());
+        }
+    }
+    samples
+}
+
+fn ring_samples(ring: Ring) -> Vec<f32> {
+    match ring {
+        Ring::Classic | Ring::File => ringtone(),
+        Ring::Bubbly => notes(
+            2.4,
+            &[
+                (0.0, 587.3),
+                (0.14, 880.0),
+                (0.28, 740.0),
+                (0.55, 1174.7),
+                (0.7, 880.0),
+            ],
+            0.12,
+        ),
+        Ring::Marimba => notes(
+            2.6,
+            &[
+                (0.0, 523.3),
+                (0.2, 659.3),
+                (0.4, 784.0),
+                (0.6, 1046.5),
+                (1.0, 784.0),
+            ],
+            0.09,
+        ),
+        Ring::Pulse => notes(2.0, &[(0.0, 440.0), (0.25, 440.0), (0.5, 440.0)], 0.07),
+    }
+}
+
+/// Plays the chosen ringtone once, or a few seconds of it, to try it.
+pub fn preview() {
+    std::thread::spawn(|| {
+        let Ok(device) = crate::audio::open_output(None) else {
+            return;
+        };
+        let player = rodio::Player::connect_new(device.mixer());
+        append(&player, Tone::Ringtone);
+        std::thread::sleep(Duration::from_secs(3));
+        player.stop();
+    });
+}
+
+/// A falling pair of notes for muting and a rising pair for unmuting.
+pub fn mute_sound(muted: bool) {
+    if cfg!(test) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let Ok(device) = crate::audio::open_output(None) else {
+            return;
+        };
+        let (first, second) = if muted {
+            (520.0, 350.0)
+        } else {
+            (350.0, 520.0)
+        };
+        let player = rodio::Player::connect_new(device.mixer());
+        player.append(samples(notes(0.3, &[(0.0, first), (0.08, second)], 0.05)));
+        std::thread::sleep(Duration::from_millis(450));
+    });
+}
+
+fn samples(samples: Vec<f32>) -> SamplesBuffer {
+    SamplesBuffer::new(
+        NonZero::<u16>::MIN,
+        NonZero::new(RATE).expect("48 kHz is not zero"),
+        samples,
+    )
+}
+
+/// Queues the tone on the player, repeating until it is stopped.
+fn append(player: &rodio::Player, tone: Tone) {
+    if tone == Tone::Ringback {
+        player.append(samples(cycle(tone)).repeat_infinite());
+        return;
+    }
+    let (ring, file) = chosen();
+    if ring == Ring::File
+        && let Some(path) = file
+        && let Some(sound) = std::fs::File::open(path)
+            .ok()
+            .and_then(|file| rodio::Decoder::try_from(file).ok())
+    {
+        player.append(sound.repeat_infinite());
+        return;
+    }
+    player.append(samples(ring_samples(ring)).repeat_infinite());
+}
+
 pub struct Tones {
     /// Whether a tone really reaches the speakers. Off in tests and demos.
     audible: bool,
@@ -127,17 +263,7 @@ impl Playing {
                         }
                     };
                     let player = rodio::Player::connect_new(device.mixer());
-                    player.append(
-                        SamplesBuffer::new(
-                            NonZero::<u16>::MIN,
-                            NonZero::new(RATE).expect("48 kHz is not zero"),
-                            cycle(tone),
-                        )
-                        .repeat_infinite(),
-                    );
-                    // Runs until the handle is dropped, which closes the channel, or until the
-                    // output keeps failing (#507): then the device is let go, and opened again
-                    // after a wait that doubles each time.
+                    append(&player, tone);
                     if !wait_for_stop(&stopped, || device.failed(), WATCH) {
                         drop(player);
                         drop(device);

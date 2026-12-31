@@ -67,6 +67,11 @@ pub struct Style {
     #[serde(default)]
     pub version: u8,
     pub clock: Clock,
+    pub ring: crate::call_tones::Ring,
+    pub mute_sounds: bool,
+    pub mute_key: crate::hotkey::Bind,
+    /// Closing the window during a call leaves a small call window.
+    pub mini_call: bool,
     pub gradient: bool,
     pub gradient_from: [u8; 3],
     pub gradient_to: [u8; 3],
@@ -130,6 +135,10 @@ impl Default for Style {
             large_link_banners: true,
             version: VERSION,
             clock: Clock::Twelve,
+            ring: Default::default(),
+            mute_sounds: true,
+            mute_key: Default::default(),
+            mini_call: true,
             tail_every: false,
             sticker_outline: false,
             sharp_links: true,
@@ -362,4 +371,83 @@ mod tests {
         style.upgrade();
         assert_eq!(style, Style::default());
     }
+}
+
+/// What this frame's glass surfaces are cut from. Unset while the background
+/// does not run behind the window, so every surface stays solid.
+#[derive(Clone, Copy)]
+pub struct Scene {
+    /// The blurred wallpaper with its size, once it has loaded.
+    pub picture: Option<(egui::TextureId, egui::Vec2)>,
+    pub window: Rect,
+    pub opacity: f32,
+    pub tint: f32,
+    pub liquid: bool,
+}
+
+fn scene_id() -> egui::Id {
+    egui::Id::unique("glass-scene")
+}
+
+pub fn set_scene(ctx: &egui::Context, scene: Option<Scene>) {
+    ctx.data_mut(|data| match scene {
+        Some(scene) => {
+            data.insert_temp(scene_id(), scene);
+        }
+        None => {
+            data.remove::<Scene>(scene_id());
+        }
+    });
+}
+
+pub fn glass_on(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<Scene>(scene_id()))
+        .is_some()
+}
+
+/// A rounded pane of glass over `rect`: the blurred wallpaper behind it, a
+/// tint of `color`, and a lit edge.
+pub fn glass(ctx: &egui::Context, rect: Rect, radius: f32, color: Color32) -> Option<Shape> {
+    let scene = ctx.data(|data| data.get_temp::<Scene>(scene_id()))?;
+    // Liquid floats the full-width bars as rounded panes, like the chat list.
+    let (rect, radius) = if scene.liquid && radius == 0.0 {
+        (rect.shrink2(egui::vec2(6.0, 4.0)), 20.0)
+    } else {
+        (rect, radius)
+    };
+    let mut layers = Vec::new();
+    if let Some((texture, size)) = scene.picture {
+        // The same cover crop as the whole window, so panes line up.
+        let window = scene.window;
+        let scale = (window.width() / size.x.max(1.0))
+            .max(window.height() / size.y.max(1.0))
+            .max(f32::EPSILON);
+        let shown = size * scale;
+        let origin = window.center() - shown / 2.0;
+        let at = |point: egui::Pos2| {
+            pos2(
+                (point.x - origin.x) / shown.x,
+                (point.y - origin.y) / shown.y,
+            )
+        };
+        let uv = Rect::from_min_max(at(rect.min), at(rect.max));
+        let alpha = (unit(scene.opacity) * 255.0) as u8;
+        layers.push(Shape::Rect(
+            egui::epaint::RectShape::filled(rect, radius, Color32::from_white_alpha(alpha))
+                .with_texture(texture, uv),
+        ));
+    }
+    layers.push(Shape::rect_filled(
+        rect,
+        radius,
+        color.gamma_multiply(unit(scene.tint).clamp(0.3, 0.9)),
+    ));
+    let edge = if scene.liquid { 60 } else { 26 };
+    layers.push(Shape::rect_stroke(
+        rect,
+        radius,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(edge)),
+        egui::StrokeKind::Inside,
+    ));
+    Some(Shape::Vec(layers))
 }

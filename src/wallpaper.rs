@@ -803,6 +803,20 @@ pub fn paint_blurred(
     path: &std::path::Path,
     opacity: f32,
 ) {
+    let texture = blurred(ctx, path);
+    let Some(texture) = texture else {
+        return;
+    };
+    let [w, h] = texture.resolution().map(|side| side.max(1) as f32);
+    let scale = (rect.width() / w).max(rect.height() / h).max(f32::EPSILON);
+    let shown = egui::vec2(rect.width() / (w * scale), rect.height() / (h * scale));
+    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), shown);
+    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    painter.image(texture.id(), rect, uv, Color32::from_white_alpha(alpha));
+}
+
+/// The blurred picture once it has been made. The first call starts it.
+pub fn blurred(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
     type Slot = std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>;
     let id = egui::Id::unique(("blurred-wallpaper", path));
     let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
@@ -833,13 +847,5 @@ pub fn paint_blurred(
         ctx.data_mut(|data| data.insert_temp(id, texture.clone()));
         Some(texture)
     });
-    let Some(texture) = texture else {
-        return;
-    };
-    let [w, h] = texture.resolution().map(|side| side.max(1) as f32);
-    let scale = (rect.width() / w).max(rect.height() / h).max(f32::EPSILON);
-    let shown = egui::vec2(rect.width() / (w * scale), rect.height() / (h * scale));
-    let uv = Rect::from_center_size(egui::pos2(0.5, 0.5), shown);
-    let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
-    painter.image(texture.id(), rect, uv, Color32::from_white_alpha(alpha));
+    texture
 }

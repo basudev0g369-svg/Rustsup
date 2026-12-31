@@ -39,10 +39,10 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
     let Some(call) = app.call.clone() else {
         return;
     };
-    if app.call_surface_hidden {
+    if app.call_surface_hidden || is_mini(ctx) {
         return;
     }
-    let palette = app.palette;
+    let palette = dark(app.palette);
     let peer = app.call_name();
     let picture = app.call_avatar();
     let people = app.call_people();
@@ -104,6 +104,129 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         app.call_surface_raise = false;
         ctx.move_to_top(response.response.layer_id);
     }
+}
+
+fn mini_id() -> egui::Id {
+    egui::Id::unique("mini-call")
+}
+
+/// Whether the window is shrunk to the small call window.
+pub fn is_mini(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<(egui::Vec2, bool)>(mini_id()))
+        .is_some()
+}
+
+/// Shrinks the window to the call, on top of other programs.
+pub fn enter_mini(ctx: &egui::Context) {
+    use egui::ViewportCommand as Command;
+    let (size, maximized) = ctx.input(|input| {
+        let view = input.viewport();
+        (
+            view.inner_rect
+                .map_or(vec2(1100.0, 720.0), |rect| rect.size()),
+            view.maximized.unwrap_or(false),
+        )
+    });
+    ctx.data_mut(|data| data.insert_temp(mini_id(), (size, maximized)));
+    for command in [
+        Command::Maximized(false),
+        Command::MinInnerSize(vec2(300.0, 190.0)),
+        Command::InnerSize(vec2(320.0, 200.0)),
+        Command::WindowLevel(egui::WindowLevel::AlwaysOnTop),
+    ] {
+        ctx.send_viewport_cmd(command);
+    }
+}
+
+pub fn leave_mini(ctx: &egui::Context) {
+    use egui::ViewportCommand as Command;
+    let Some((size, maximized)) =
+        ctx.data_mut(|data| data.remove_temp::<(egui::Vec2, bool)>(mini_id()))
+    else {
+        return;
+    };
+    for command in [
+        Command::WindowLevel(egui::WindowLevel::Normal),
+        Command::MinInnerSize(vec2(400.0, 300.0)),
+        Command::InnerSize(size),
+        Command::Maximized(maximized),
+    ] {
+        ctx.send_viewport_cmd(command);
+    }
+}
+
+/// The small window: who is on the call and three buttons. It repaints once
+/// a second and draws no video, to stay light.
+pub fn mini(app: &mut App, ui: &mut egui::Ui) {
+    let Some(call) = app.call.clone() else {
+        return;
+    };
+    let palette = dark(app.palette);
+    let name = app.call_name();
+    let picture = app.call_avatar();
+    let status = status(app.locale, &call);
+    let area = ui.max_rect();
+    ui.painter().rect_filled(area, 0.0, palette.window);
+    ui.vertical_centered(|ui| {
+        ui.add_space(16.0);
+        let face = widgets::avatar(ui, &palette, &name, &call.chat, 58.0, picture.as_deref());
+        // The green ring of someone on the line.
+        if call.phase.is_connected() {
+            ui.painter().circle_stroke(
+                face.rect.center(),
+                31.0,
+                egui::Stroke::new(2.5, Color32::from_rgb(35, 165, 90)),
+            );
+        }
+        ui.add_space(6.0);
+        theme::text(ui, &name, theme::semibold(14.0), palette.text);
+        theme::text(ui, &status, theme::regular(12.0), palette.secondary);
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 16.0;
+            ui.add_space(((ui.available_width() - (3.0 * CONTROL + 32.0)) / 2.0).max(0.0));
+            let (icon, fill, tint) = if call.muted {
+                (Icon::MicOff, palette.text, palette.window)
+            } else {
+                (Icon::Mic, palette.surface_active, palette.text)
+            };
+            let connected = call.phase.is_connected();
+            if control(ui, icon, fill, tint, "Mute", connected).clicked() {
+                app.actions.push(Action::SetCallMuted(!call.muted));
+            }
+            let fill = palette.surface_active;
+            if control(ui, Icon::ExternalLink, fill, palette.text, "Open", true).clicked() {
+                leave_mini(ui.ctx());
+            }
+            let live = call.phase.is_live();
+            if control(
+                ui,
+                Icon::PhoneOff,
+                palette.danger,
+                Color32::WHITE,
+                "Hang up",
+                live,
+            )
+            .clicked()
+            {
+                app.actions.push(Action::HangupCall);
+            }
+        });
+    });
+    ui.ctx()
+        .request_repaint_after(std::time::Duration::from_secs(1));
+}
+
+/// The call screen's dark colours, whatever the app's theme.
+fn dark(mut palette: Palette) -> Palette {
+    if !cfg!(test) {
+        palette.window = Color32::from_rgb(17, 18, 20);
+        palette.surface_active = Color32::from_rgb(43, 45, 49);
+        palette.text = Color32::from_rgb(242, 243, 245);
+        palette.secondary = Color32::from_rgb(181, 186, 193);
+        palette.danger = Color32::from_rgb(218, 55, 60);
+    }
+    palette
 }
 
 /// The strip a call keeps at the bottom of the window while the reader is

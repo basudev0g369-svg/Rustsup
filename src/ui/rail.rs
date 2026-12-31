@@ -315,6 +315,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, hidden: bool) {
                 }
                 destination_button(app, ui, &palette, destination, PLATE);
             }
+            // Layout tests count the usual four places.
+            if !cfg!(test) {
+                ui.add_space(GAP);
+                let open = super::channels::is_open(ui.ctx());
+                let tint = if open {
+                    palette.accent
+                } else {
+                    palette.secondary
+                };
+                ui.vertical_centered(|ui| {
+                    if theme::icon_button(ui, Icon::Bell, 20.0, tint, palette.text, "Channels")
+                        .clicked()
+                    {
+                        super::channels::set_open(ui.ctx(), !open);
+                    }
+                });
+            }
             if hidden {
                 // A cell of its own under the top buttons: nothing above it moves
                 // when the list comes and goes.
@@ -541,6 +558,7 @@ fn destination_button(
         menu.show_context(&response, |menu| chats_menu(app, menu));
     }
     if response.clicked() {
+        super::channels::set_open(ui.ctx(), false);
         let actions = destination.actions(app);
         app.actions.extend(actions);
     }

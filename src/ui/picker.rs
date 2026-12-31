@@ -121,8 +121,14 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         .fixed_pos(pos2(x, y))
         .order(egui::Order::Foreground)
         .show(ctx, |ui| {
-            Frame::new()
-                .fill(palette.overlay)
+            let pane = ui.painter().add(egui::Shape::Noop);
+            let frosted = crate::style::glass_on(ui.ctx());
+            let shown = Frame::new()
+                .fill(if frosted {
+                    egui::Color32::TRANSPARENT
+                } else {
+                    palette.overlay
+                })
                 .stroke(Stroke::new(1.0, palette.outline))
                 .corner_radius(CornerRadius::same(theme::RADIUS + 4))
                 .inner_margin(Margin::same(FRAME_MARGIN))
@@ -146,6 +152,12 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                         tabs(app, ui, &palette, tab);
                     });
                 });
+            let radius = f32::from(theme::RADIUS + 4);
+            if let Some(shape) =
+                crate::style::glass(ui.ctx(), shown.response.rect, radius, palette.overlay)
+            {
+                ui.painter().set(pane, shape);
+            }
         });
     // Close on outside clicks, except on the toggle button, a sticker menu, or
     // a dialog the picker opened.
@@ -1348,23 +1360,6 @@ fn gif_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
             return;
         }
         ui.spacing_mut().button_padding = vec2(10.0, 5.0);
-        for (label, search) in [
-            ("Trending", ""),
-            ("Memes", "meme"),
-            ("Funny", "funny"),
-            ("Viral", "viral"),
-            ("Reactions", "reaction"),
-        ] {
-            if ui
-                .selectable_label(app.gif_query.trim() == format!("{prefix}{search}"), label)
-                .clicked()
-            {
-                app.picker_search = search.to_owned();
-                ui.data_mut(|data| data.remove::<f64>(due_id));
-                app.actions
-                    .push(Action::SearchGifs(format!("{prefix}{search}")));
-            }
-        }
         if prefix.is_empty()
             && ui.button("+ Make GIF").clicked()
             && let Some(chat) = app.open_chat.clone()

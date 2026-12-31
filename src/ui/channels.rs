@@ -14,12 +14,38 @@ fn asked_id() -> egui::Id {
     egui::Id::unique("channels-asked")
 }
 
-pub fn list(app: &mut App, ui: &mut egui::Ui) {
-    let palette = app.palette;
+/// Loads the followed channels the first time either list is drawn.
+fn load_once(app: &App, ui: &mut egui::Ui) {
     if !ui.data(|data| data.get_temp::<bool>(asked_id()).unwrap_or(false)) {
         ui.data_mut(|data| data.insert_temp(asked_id(), true));
         app.backend.send(Command::LoadChannels);
     }
+}
+
+/// The folded column: each channel's picture.
+pub fn compact(app: &App, ui: &mut egui::Ui) {
+    load_once(app, ui);
+    let palette = app.palette;
+    for channel in extras::channels().iter().flatten() {
+        let row = widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None)
+            .interact(egui::Sense::click())
+            .on_hover_text(&channel.name);
+        if row.clicked() {
+            open(app, ui, channel);
+        }
+    }
+}
+
+fn open(app: &App, ui: &mut egui::Ui, channel: &extras::Channel) {
+    app.backend
+        .send(Command::LoadChannelPosts(channel.id.clone()));
+    ui.data_mut(|data| data.insert_temp(open_id(), channel.clone()));
+    set_open(ui.ctx(), true);
+}
+
+pub fn list(app: &mut App, ui: &mut egui::Ui) {
+    load_once(app, ui);
+    let palette = app.palette;
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.add_space(16.0);
@@ -64,47 +90,100 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             );
         }
         if row.clicked() {
-            app.backend
-                .send(Command::LoadChannelPosts(channel.id.clone()));
-            ui.data_mut(|data| data.insert_temp(open_id(), channel.clone()));
+            open(app, ui, channel);
         }
     }
 }
 
-pub fn show_posts(app: &App, ctx: &egui::Context) {
-    let app_palette = app.palette;
-    let Some(channel) = ctx.data(|data| data.get_temp::<extras::Channel>(open_id())) else {
-        return;
-    };
-    let mut open = true;
-    egui::Window::new(&channel.name)
-        .id(egui::Id::unique("channel-posts"))
-        .open(&mut open)
-        .collapsible(false)
-        .default_size(egui::vec2(440.0, 500.0))
-        .show(ctx, |ui| {
+fn shown_id() -> egui::Id {
+    egui::Id::unique("channels-page")
+}
+
+pub fn is_open(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(shown_id()).unwrap_or(false))
+}
+
+pub fn set_open(ctx: &egui::Context, open: bool) {
+    ctx.data_mut(|data| data.insert_temp(shown_id(), open));
+}
+
+/// The Channels tab: the followed channels, and the chosen one's posts.
+pub fn page(app: &mut App, ui: &mut egui::Ui) {
+    let palette = app.palette;
+    egui::Panel::left("channel-list")
+        .resizable(false)
+        .exact_size(app.settings.sidebar_width)
+        .show_separator_line(false)
+        .frame(super::panel_style(app).panel_frame(palette.sidebar()))
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| list(app, ui));
+        });
+    let selected = ui.data(|data| data.get_temp::<extras::Channel>(open_id()));
+    egui::CentralPanel::default()
+        .frame(egui::Frame::new().fill(palette.window))
+        .show(ui, |ui| {
+            let mut look = app.wallpaper();
+            look.style = app.settings.style;
+            crate::wallpaper::paint_rect(ui, ui.max_rect(), &look);
+            let Some(channel) = selected else {
+                ui.centered_and_justified(|ui| ui.label("Choose a channel"));
+                return;
+            };
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.add_space(14.0);
+                widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None);
+                theme::text(ui, &channel.name, theme::semibold(16.0), palette.text);
+            });
+            ui.add_space(8.0);
             let posts = extras::posts(&channel.id);
             if posts.is_none() {
-                ui.label("Loading posts…");
-                ctx.request_repaint_after(std::time::Duration::from_millis(400));
+                ui.label("    Loading posts…");
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(400));
             }
             egui::ScrollArea::vertical()
+                .id_salt(&channel.id)
                 .stick_to_bottom(true)
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for post in posts.iter().flatten() {
-                        egui::Frame::new()
-                            .fill(app_palette.bubble_in)
-                            .corner_radius(10)
-                            .inner_margin(10)
-                            .show(ui, |ui| {
-                                ui.set_max_width(360.0);
-                                ui.label(post);
-                            });
+                        bubble(ui, &palette, &channel.id, post);
+                        ui.add_space(6.0);
                     }
                 });
         });
-    if !open {
-        ctx.data_mut(|data| data.remove::<extras::Channel>(open_id()));
-    }
+}
+
+/// A post as an incoming message is drawn.
+fn bubble(ui: &mut egui::Ui, palette: &theme::Palette, channel: &str, post: &extras::Post) {
+    ui.horizontal(|ui| {
+        ui.add_space(20.0);
+        egui::Frame::new()
+            .fill(palette.bubble_in)
+            .corner_radius(12)
+            .inner_margin(6)
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let width = (ui.available_width() - 40.0).clamp(160.0, 360.0);
+                    ui.set_width(width);
+                    if let Some(bytes) = &post.picture {
+                        let uri = format!("bytes://channel-{channel}-{}", post.id);
+                        ui.ctx().include_bytes(uri.clone(), bytes.to_vec());
+                        ui.add(egui::Image::new(uri).fit_to_exact_size(egui::vec2(width, width)));
+                    }
+                    ui.add(egui::Label::new(&post.text).wrap());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                        theme::text(
+                            ui,
+                            &crate::util::clock(post.at),
+                            theme::regular(11.0),
+                            palette.secondary,
+                        );
+                    });
+                });
+            });
+    });
 }

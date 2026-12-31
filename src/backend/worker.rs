@@ -7747,15 +7747,36 @@ impl Worker {
             if let Err(error) = &found {
                 log::warn!("could not read a channel: {error}");
             }
-            let posts = found
+            let mut posts: Vec<_> = found
                 .unwrap_or_default()
                 .iter()
-                .filter_map(|post| classify(post.message.as_ref()?))
-                .map(|content| match content {
-                    Content::Text { text, .. } => text,
-                    other => other.summary(),
+                .filter_map(|post| {
+                    let message = post.message.as_ref()?;
+                    let text = match classify(message)? {
+                        Content::Text { text, .. } => text,
+                        other => other.summary(),
+                    };
+                    let picture = message
+                        .image_message
+                        .as_option()
+                        .and_then(|image| image.jpeg_thumbnail.clone())
+                        .or_else(|| {
+                            message
+                                .video_message
+                                .as_option()
+                                .and_then(|video| video.jpeg_thumbnail.clone())
+                        })
+                        .filter(|bytes| !bytes.is_empty())
+                        .map(|bytes| bytes.to_vec().into());
+                    Some(crate::extras::Post {
+                        text,
+                        picture,
+                        id: post.server_id,
+                        at: post.timestamp as i64,
+                    })
                 })
                 .collect();
+            posts.sort_by_key(|post| post.id);
             crate::extras::set_posts(id, posts);
         });
     }
@@ -17308,7 +17329,7 @@ fn search_gifs(
         None => (&["gifs"], query),
     };
     let mut total = None;
-    let mut fetch = |kind: &str| -> Result<Vec<serde_json::Value>, GifError> {
+    let mut fetch = |kind: &str, query: &str| -> Result<Vec<serde_json::Value>, GifError> {
         let url = if query.trim().is_empty() {
             format!(
                 "https://api.giphy.com/v1/{kind}/trending?api_key={key}&limit=24&offset={offset}&rating=pg-13"
@@ -17373,15 +17394,37 @@ fn search_gifs(
             .cloned()
             .ok_or_else(|| plain("GIPHY response contained no results".to_owned()))
     };
-    let mut lists = Vec::new();
-    for kind in kinds {
-        lists.push(fetch(kind)?);
+    // Memes come first whatever was asked, then the plain matches.
+    let asked = query.trim();
+    let terms = if asked.is_empty() {
+        vec!["meme".to_owned()]
+    } else if asked.to_lowercase().contains("meme") {
+        vec![asked.to_owned()]
+    } else {
+        vec![format!("{asked} meme"), asked.to_owned()]
+    };
+    let mut longest = 0;
+    let mut seen = std::collections::HashSet::new();
+    let mut found = Vec::new();
+    for term in &terms {
+        let mut lists = Vec::new();
+        for kind in kinds {
+            lists.push(fetch(kind, term)?);
+        }
+        let most = lists.iter().map(Vec::len).max().unwrap_or(0);
+        longest = longest.max(most);
+        // Taken in turn, so both kinds show on the first screen.
+        for index in 0..most {
+            for list in &lists {
+                if let Some(entry) = list.get(index)
+                    && seen.insert(entry["id"].as_str().unwrap_or_default().to_owned())
+                {
+                    found.push(entry.clone());
+                }
+            }
+        }
     }
-    // Taken in turn, so both kinds show on the first screen.
-    let longest = lists.iter().map(Vec::len).max().unwrap_or(0);
-    let data: Vec<&serde_json::Value> = (0..longest)
-        .flat_map(|index| lists.iter().filter_map(move |list| list.get(index)))
-        .collect();
+    let data: Vec<&serde_json::Value> = found.iter().collect();
     std::fs::create_dir_all(dir).map_err(|error| plain(error.to_string()))?;
     let mut gifs: Vec<GifResult> = data
         .iter()

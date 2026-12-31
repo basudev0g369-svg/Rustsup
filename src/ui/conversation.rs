@@ -108,7 +108,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         // A vibrant window is flat, as Messages is: no shadows over the chat.
         return;
     }
+    let pane = ui.painter().add(egui::Shape::Noop);
     let header = header(app, ui, &chat);
+    if let Some(shape) = crate::style::glass(ui.ctx(), header, 0.0, app.palette.panel) {
+        ui.painter().set(pane, shape);
+    }
     super::banner(app, ui);
     super::voice_bar::show(app, ui);
     pin_banner(app, ui, &chat);
@@ -130,7 +134,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // The chat list, or its rail of avatars, stands at the header's level
     // beside the conversation: it casts the same shadow across it, from
     // under the header down. A narrow window has no list beside it.
-    if !super::narrow(ui.ctx()) {
+    if !super::narrow(ui.ctx()) && !crate::style::glass_on(ui.ctx()) {
         let rtl = app.locale.rtl();
         widgets::paint_shadow_beside(
             ui,
@@ -425,13 +429,14 @@ fn glass(palette: &Palette, rect: Rect, radius: f32) -> egui::Shape {
 fn header(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Rect {
     let palette = app.palette;
     let title = app.chat_title(chat);
+    let frosted = crate::style::glass_on(ui.ctx());
     let rect = egui::Panel::top("chat-header")
         .show_separator_line(false)
         .frame(
             Frame::new()
                 // On a vibrant window the messages scroll on under it,
                 // frosted, with the veil drawn beneath the header instead.
-                .fill(if palette.vibrant() {
+                .fill(if palette.vibrant() || frosted {
                     Color32::TRANSPARENT
                 } else {
                     palette.panel
@@ -1582,6 +1587,7 @@ fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Option<bo
 /// Draws the composer and queues sends with the originating account and selected mentions.
 fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<bool>) {
     let palette = app.palette;
+    let pane = ui.painter().add(egui::Shape::Noop);
     let shown = egui::Panel::bottom("composer")
         .show_separator_line(false)
         .frame(
@@ -2337,6 +2343,9 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 });
             }
         });
+    if let Some(shape) = crate::style::glass(ui.ctx(), shown.response.rect, 0.0, palette.panel) {
+        ui.painter().set(pane, shape);
+    }
     // A bottom panel is placed from last frame's height. When the composer
     // grows or shrinks, lay the frame out again so it never shows the field
     // hanging below the window or a gap above it for a frame.
@@ -7618,7 +7627,7 @@ fn picture_radius(palette: &Palette, message: &Message) -> f32 {
     if bare_picture(palette, message) {
         f32::from(widgets::MESSAGES_BUBBLE_RADIUS)
     } else {
-        6.0
+        12.0
     }
 }
 
@@ -7837,6 +7846,13 @@ fn footer(
             rect
         }
     };
+    if matches!(message.content, Content::Sticker { .. }) && ui.is_rect_visible(rect) {
+        ui.painter().rect_filled(
+            rect.expand2(vec2(7.0, 3.0)),
+            10.0,
+            Color32::from_black_alpha(150),
+        );
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             footer_id(&message.chat, &message.id),
@@ -12242,11 +12258,12 @@ fn picture(
                 let moving = view.animate && (sounding || response.hovered());
                 match animation::frame(ui, path, rect, moving) {
                     animation::Frame::Ready(texture) => {
-                        ui.painter().image(
-                            texture.id(),
-                            rect,
-                            Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                            Color32::WHITE,
+                        ui.painter().add(
+                            egui::epaint::RectShape::filled(rect, 16.0, Color32::WHITE)
+                                .with_texture(
+                                    texture.id(),
+                                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                                ),
                         );
                     }
                     frame => {
@@ -12306,7 +12323,7 @@ fn picture(
                 let response = ui.add(
                     image
                         .fit_to_exact_size(size)
-                        .corner_radius(if sticker.is_some() { 0.0 } else { radius })
+                        .corner_radius(if sticker.is_some() { 16.0 } else { radius })
                         .sense(Sense::click()),
                 );
                 let rect = response.rect;
@@ -12739,11 +12756,11 @@ fn video(
     };
     if let Some(animation::Frame::Ready(texture)) = &playing {
         if ui.is_rect_visible(rect) {
-            ui.painter().image(
-                texture.id(),
-                rect,
-                Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
+            ui.painter().add(
+                egui::epaint::RectShape::filled(rect, 16.0, Color32::WHITE).with_texture(
+                    texture.id(),
+                    Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+                ),
             );
         }
         if response
@@ -16992,7 +17009,7 @@ mod reaction_tests {
         assert!(bare_picture(&Palette::messages_light(), &photo(None)));
         // WhatsApp's bubbles keep their frame around every picture.
         assert!(!bare_picture(&Palette::dark(), &photo(None)));
-        assert_eq!(picture_radius(&Palette::dark(), &photo(None)), 6.0);
+        assert_eq!(picture_radius(&Palette::dark(), &photo(None)), 12.0);
         // A caption, a quote or the forwarded label keep the bubble.
         assert!(!bare_picture(&messages, &photo(Some("Look"))));
         let mut forwarded = photo(None);

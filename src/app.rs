@@ -9130,6 +9130,9 @@ impl App {
     /// from `eframe::App::logic`, after [`Self::background_frame`].
     pub fn window_logic(&mut self, ctx: &egui::Context) {
         self.sync_window_state(ctx);
+        if self.sync_call_extras(ctx) {
+            return;
+        }
         // Close the window and continue headless when background mode is
         // enabled. Decided here rather than in `frame_ui`, which eframe skips
         // for a minimized window: closing one from the taskbar quit instead.
@@ -9139,6 +9142,47 @@ impl App {
         {
             self.hide_intent = true;
         }
+    }
+
+    /// The call's keybind, sounds and small window. True when a close request
+    /// became the small window.
+    fn sync_call_extras(&mut self, ctx: &egui::Context) -> bool {
+        let style = self.settings.style;
+        crate::call_tones::choose(style.ring, self.settings.call_ringtone_file.as_deref());
+        let state = self
+            .call
+            .as_ref()
+            .filter(|call| call.phase.is_connected())
+            .map(|call| call.muted);
+        let watched = state.map(|_| style.mute_key);
+        if crate::hotkey::presses(watched, ctx) % 2 == 1
+            && let Some(muted) = state
+        {
+            self.apply(Action::SetCallMuted(!muted), ctx);
+        }
+        let id = egui::Id::unique("call-was-muted");
+        let before = ctx.data(|data| data.get_temp::<Option<bool>>(id)).flatten();
+        if let (Some(before), Some(now)) = (before, state)
+            && before != now
+            && style.mute_sounds
+        {
+            crate::call_tones::mute_sound(now);
+        }
+        ctx.data_mut(|data| data.insert_temp(id, state));
+        let live = self.call.as_ref().is_some_and(|call| call.phase.is_live());
+        if !live {
+            crate::ui::call::leave_mini(ctx);
+            return false;
+        }
+        let closing = ctx.input(|input| input.viewport().close_requested());
+        if !closing || !style.mini_call || self.quit_requested || cfg!(test) {
+            return false;
+        }
+        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+        if !crate::ui::call::is_mini(ctx) {
+            crate::ui::call::enter_mini(ctx);
+        }
+        true
     }
 
     pub fn load_custom_themes(&mut self) {

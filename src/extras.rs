@@ -449,7 +449,16 @@ pub struct Channel {
 }
 
 static CHANNELS: Mutex<Option<Vec<Channel>>> = Mutex::new(None);
-static POSTS: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+static POSTS: Mutex<Option<HashMap<String, Vec<Post>>>> = Mutex::new(None);
+
+/// One channel post: its words, its small picture and when it was made.
+#[derive(Clone, Debug)]
+pub struct Post {
+    pub text: String,
+    pub picture: Option<Arc<[u8]>>,
+    pub id: u64,
+    pub at: i64,
+}
 
 pub fn channels() -> Option<Vec<Channel>> {
     locked(&CHANNELS).clone()
@@ -459,11 +468,11 @@ pub fn set_channels(channels: Vec<Channel>) {
     *locked(&CHANNELS) = Some(channels);
 }
 
-pub fn posts(channel: &str) -> Option<Vec<String>> {
+pub fn posts(channel: &str) -> Option<Vec<Post>> {
     locked(&POSTS).as_ref()?.get(channel).cloned()
 }
 
-pub fn set_posts(channel: String, posts: Vec<String>) {
+pub fn set_posts(channel: String, posts: Vec<Post>) {
     locked(&POSTS)
         .get_or_insert_with(HashMap::new)
         .insert(channel, posts);
@@ -674,4 +683,23 @@ mod song_tests {
         let video = mp4::Mp4Reader::read_header(std::io::Cursor::new(bytes), size).unwrap();
         assert_eq!(video.tracks().len(), 2);
     }
+}
+
+static PICKED_RING: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn take_ringtone() -> Option<PathBuf> {
+    locked(&PICKED_RING).take()
+}
+
+pub fn pick_ringtone(ctx: egui::Context) {
+    std::thread::spawn(move || {
+        if let Some(path) = rfd::FileDialog::new()
+            .set_title("Ringtone")
+            .add_filter("Audio", &["mp3", "wav", "ogg", "flac", "m4a"])
+            .pick_file()
+        {
+            *locked(&PICKED_RING) = Some(path);
+            ctx.request_repaint();
+        }
+    });
 }

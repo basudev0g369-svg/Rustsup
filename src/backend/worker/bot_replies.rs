@@ -25,6 +25,19 @@ pub(super) fn invoked(base: &wa::Message) -> Option<&wa::Message> {
 /// A rich response as the text it reads as.
 pub(super) fn content(reply: &AIRichResponseMessage) -> Content {
     let mut parts: Vec<String> = reply.submessages.iter().filter_map(part).collect();
+    // Names the shape of a reply that could not be read, never its words.
+    if parts.is_empty() {
+        let keys = reply
+            .unified_response
+            .as_option()
+            .and_then(|unified| unified.data.as_deref())
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(data).ok())
+            .map(|json| shape(&json));
+        log::warn!(
+            "Meta AI reply layout: {} submessages, unified response {keys:?}",
+            reply.submessages.len()
+        );
+    }
     if parts.is_empty()
         && let Some(json) = reply
             .unified_response
@@ -86,6 +99,22 @@ fn sentences(value: &serde_json::Value, parts: &mut Vec<String>) {
         Value::Object(fields) => fields.values().for_each(|field| sentences(field, parts)),
         Value::Array(items) => items.iter().for_each(|item| sentences(item, parts)),
         _ => {}
+    }
+}
+
+/// The field names of a reply, without any of their values.
+fn shape(value: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => {
+            let inner: Vec<_> = fields
+                .iter()
+                .map(|(key, field)| format!("{key}{}", shape(field)))
+                .collect();
+            format!("{{{}}}", inner.join(","))
+        }
+        Value::Array(items) => format!("[{}]", items.first().map(shape).unwrap_or_default()),
+        _ => String::new(),
     }
 }
 

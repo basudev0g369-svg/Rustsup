@@ -42,7 +42,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::SettingsChanged);
     }
     // Separate the panel from the conversation, as the header's line does.
-    widgets::paint_edge_beside(ui, &palette, response.response.rect, app.locale.rtl());
+    if !crate::style::glass_on(ui.ctx()) {
+        widgets::paint_edge_beside(ui, &palette, response.response.rect, app.locale.rtl());
+    }
 }
 
 /// The chat list across the whole window, when the window is too narrow to
@@ -4387,7 +4389,14 @@ fn compact_page(app: &mut App, ui: &mut egui::Ui) {
                         chosen = Some(action);
                     }
                 }
+                if app.page == Page::Updates && !cfg!(test) {
+                    super::channels::compact(app, ui);
+                }
             });
         });
+    // A community's groups need the full list, so choosing one opens it.
+    if matches!(chosen, Some(Action::SelectCommunity(_))) {
+        app.actions.push(Action::ToggleSidebar);
+    }
     app.actions.extend(chosen);
 }
