@@ -680,6 +680,20 @@ fn sections(app: &App) -> Vec<Section> {
         notifications.row(title, description, |ui, app| sound_control(ui, app, true));
     }
 
+    for (name, title) in [
+        ("incoming", "Incoming call sound"),
+        ("outgoing", "Outgoing call sound"),
+        ("ended", "Call ended sound"),
+        ("mute", "Mute sound"),
+        ("unmute", "Unmute sound"),
+    ] {
+        notifications.row(
+            translated(locale, title),
+            Text::default(),
+            move |ui, app| call_sound_control(ui, app, name),
+        );
+    }
+
     let mut devices = Section::new(translated(locale, "Audio and video"));
     devices.row(
         translated(locale, "Microphone"),
@@ -1416,7 +1430,8 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         section.left_top(),
                         vec2(left_width, HEADER_HEIGHT),
                     );
-                    ui.painter().rect_filled(header, 0.0, palette.panel);
+                    ui.painter()
+                        .rect_filled(header, 0.0, super::panel_style(app).panel_fill(palette.panel));
                     ui.scope_builder(
                         egui::UiBuilder::new()
                             .max_rect(header)
@@ -1528,7 +1543,8 @@ pub fn wallpaper_show(app: &mut App, ui: &mut egui::Ui) {
                         section.left_top(),
                         vec2(preview_width, HEADER_HEIGHT),
                     );
-                    ui.painter().rect_filled(header, 0.0, palette.panel);
+                    ui.painter()
+                        .rect_filled(header, 0.0, super::panel_style(app).panel_fill(palette.panel));
                     ui.painter().bidi_text(
                         header.center(),
                         egui::Align2::CENTER_CENTER,
@@ -2228,6 +2244,34 @@ fn sound_text(locale: Locale, mention: bool) -> (Text, Text) {
     } else {
         (translated(locale, "Message sound"), Text::default())
     }
+}
+
+/// Chooses, tries and resets one of the call's sounds.
+fn call_sound_control(ui: &mut egui::Ui, app: &mut App, name: &'static str) {
+    ui.horizontal_wrapped(|ui| {
+        let chosen = app
+            .settings
+            .call_sounds
+            .get(name)
+            .and_then(|path| path.file_name())
+            .map(|file| file.to_string_lossy().into_owned());
+        ui.label(chosen.as_deref().unwrap_or("Built in"));
+        if ui.button("Choose…").clicked() {
+            crate::extras::pick_sound(name, ui.ctx().clone());
+        }
+        if ui.button("▶").clicked() {
+            crate::call_tones::stop_sounds();
+            crate::call_tones::choose(app.settings.style.ring, &app.settings.call_sounds);
+            crate::call_tones::sound(name);
+        }
+        if ui.button("Stop").clicked() {
+            crate::call_tones::stop_sounds();
+        }
+        if chosen.is_some() && ui.button("Reset").clicked() {
+            app.settings.call_sounds.remove(name);
+            app.actions.push(Action::SettingsChanged);
+        }
+    });
 }
 
 /// The sound menu, with a button that plays the current choice.

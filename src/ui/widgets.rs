@@ -2170,6 +2170,16 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
     format!("{label}, {unread}")
 }
 
+/// How much larger a folded column's picture draws as the pointer nears it,
+/// swelling and settling like a dock's icons.
+pub fn magnification(ui: &egui::Ui, id: egui::Id, center: egui::Pos2) -> f32 {
+    let near = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| (at.x - center.x).abs() < 40.0)
+        .map_or(0.0, |at| (1.0 - (at.y - center.y).abs() / 100.0).max(0.0));
+    1.0 + 0.3 * ui.ctx().animate_value_with_time(id, near, 0.09)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

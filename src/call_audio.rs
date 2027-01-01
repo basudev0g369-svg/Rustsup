@@ -193,6 +193,7 @@ impl Converter {
             None => self.pending.extend_from_slice(&at_rate),
         }
         while self.pending.len() >= FRAME_SAMPLES {
+            crate::voice_fx::process(&mut self.pending[..FRAME_SAMPLES], RATE);
             out.push(
                 self.pending
                     .drain(..FRAME_SAMPLES)
@@ -1083,6 +1084,7 @@ impl AudioOutput {
 /// The peer's frame as the speaker should play it: silence of the same length while the person
 /// has silenced the speaker, so the stream keeps its pace and is never judged stalled.
 fn silenced(mut frame: Vec<i16>, muted: &AtomicBool) -> Vec<i16> {
+    crate::voice_fx::hear_peer(&frame);
     if muted.load(Ordering::Relaxed) {
         frame.fill(0);
     }

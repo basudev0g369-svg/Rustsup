@@ -2376,6 +2376,16 @@ fn paint_row_head(
         widgets::row_highlight(ui, palette, rect, palette.surface_hover);
     }
     let avatar_rect = row_avatar(rect);
+    let grown = if cfg!(test) {
+        1.0
+    } else {
+        widgets::magnification(
+            ui,
+            egui::Id::unique(("magnify", head.id)),
+            avatar_rect.center(),
+        )
+    };
+    let avatar_rect = Rect::from_center_size(avatar_rect.center(), avatar_rect.size() * grown);
     widgets::paint_avatar(ui, palette, avatar_rect, head.title, head.id, head.picture);
     if head.disappearing {
         widgets::paint_disappearing_badge(ui, palette, avatar_rect);
@@ -4381,10 +4391,12 @@ fn compact_page(app: &mut App, ui: &mut egui::Ui) {
             ui.vertical_centered(|ui| {
                 for (id, name, action) in entries {
                     let picture = app.avatar(&id);
-                    let response =
-                        widgets::avatar(ui, &palette, &name, &id, 40.0, picture.as_deref())
-                            .interact(Sense::click())
-                            .on_hover_text(&name);
+                    let (slot, response) =
+                        ui.allocate_exact_size(Vec2::splat(46.0), Sense::click());
+                    let grown = widgets::magnification(ui, response.id, slot.center());
+                    let at = Rect::from_center_size(slot.center(), Vec2::splat(40.0 * grown));
+                    widgets::paint_avatar(ui, &palette, at, &name, &id, picture.as_deref());
+                    let response = response.on_hover_text(&name);
                     if response.clicked() {
                         chosen = Some(action);
                     }

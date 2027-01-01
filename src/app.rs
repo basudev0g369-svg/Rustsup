@@ -8875,15 +8875,18 @@ impl App {
                     mentions,
                     quoting,
                 },
-                Send::Files { documents, paths } => Command::SendFiles {
-                    chat,
-                    paths,
-                    documents,
-                    view_once,
-                    caption,
-                    mentions,
-                    quoting,
-                },
+                Send::Files { documents, paths } => {
+                    crate::extras::remember_sending(&paths);
+                    Command::SendFiles {
+                        chat,
+                        paths,
+                        documents,
+                        view_once,
+                        caption,
+                        mentions,
+                        quoting,
+                    }
+                }
             });
         }
         // Everything staged has gone, so nothing is remembered about it.
@@ -8910,6 +8913,7 @@ impl App {
             )
             .replace("{}", &paths.len().to_string()),
         );
+        crate::extras::remember_sending(&paths);
         self.backend.send(Command::SendFiles {
             chat,
             paths,
@@ -9148,7 +9152,11 @@ impl App {
     /// became the small window.
     fn sync_call_extras(&mut self, ctx: &egui::Context) -> bool {
         let style = self.settings.style;
-        crate::call_tones::choose(style.ring, self.settings.call_ringtone_file.as_deref());
+        if let Some((name, path)) = crate::extras::take_sound() {
+            self.settings.call_sounds.insert(name.to_owned(), path);
+            self.apply(Action::SettingsChanged, ctx);
+        }
+        crate::call_tones::choose(style.ring, &self.settings.call_sounds);
         let state = self
             .call
             .as_ref()
@@ -9166,23 +9174,58 @@ impl App {
             && before != now
             && style.mute_sounds
         {
-            crate::call_tones::mute_sound(now);
+            crate::call_tones::sound(if now { "mute" } else { "unmute" });
         }
         ctx.data_mut(|data| data.insert_temp(id, state));
         let live = self.call.as_ref().is_some_and(|call| call.phase.is_live());
+        let id = egui::Id::unique("call-was-live");
+        if ctx.data(|data| data.get_temp::<bool>(id)) == Some(true) && !live {
+            crate::call_tones::sound("ended");
+        }
+        ctx.data_mut(|data| data.insert_temp(id, live));
         if !live {
             crate::ui::call::leave_mini(ctx);
             return false;
         }
-        let closing = ctx.input(|input| input.viewport().close_requested());
-        if !closing || !style.mini_call || self.quit_requested || cfg!(test) {
+        if !style.mini_call || self.quit_requested || cfg!(test) {
             return false;
         }
-        ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        if !crate::ui::call::is_mini(ctx) {
+        let (closing, minimized, size, maximized) = ctx.input(|input| {
+            let view = input.viewport();
+            (
+                view.close_requested(),
+                view.minimized == Some(true),
+                view.inner_rect.map(|rect| rect.size()),
+                view.maximized.unwrap_or(false),
+            )
+        });
+        // Set once the small window has been closed too: it then stays out of
+        // the way on the taskbar, still on the call, with the keybind working.
+        let tucked_id = egui::Id::unique("call-tucked-away");
+        let tucked = ctx.data(|data| data.get_temp::<bool>(tucked_id) == Some(true));
+        let mini = crate::ui::call::is_mini(ctx);
+        if !minimized && !mini {
+            if let Some(size) = size {
+                crate::ui::call::remember_size(ctx, size, maximized);
+            }
+            ctx.data_mut(|data| data.insert_temp(tucked_id, false));
+        }
+        if closing {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            if mini {
+                ctx.data_mut(|data| data.insert_temp(tucked_id, true));
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            } else {
+                crate::ui::call::enter_mini(ctx);
+            }
+            return true;
+        }
+        // Minimising during a call floats the small window over other programs.
+        if minimized && !mini && !tucked {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
             crate::ui::call::enter_mini(ctx);
         }
-        true
+        false
     }
 
     pub fn load_custom_themes(&mut self) {
@@ -12565,6 +12608,9 @@ impl App {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             Action::ShowWindow => {
+                // Opening Rustsup again during a call brings back the whole
+                // window, not the small one.
+                crate::ui::call::leave_mini(ctx);
                 // A clicked notification's token goes to the window made for
                 // it (`take_window_activation`). An open window cannot use
                 // one (winit cannot activate an existing window with a

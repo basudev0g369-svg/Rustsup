@@ -700,6 +700,14 @@ pub enum Command {
     LoadChannels,
     /// Reads the latest posts of one channel.
     LoadChannelPosts(String),
+    /// Reacts to a channel's post.
+    ReactChannel {
+        channel: String,
+        post: u64,
+        reaction: String,
+    },
+    /// Downloads a channel's video and opens it in the system's player.
+    OpenChannelVideo(Vec<u8>),
     FetchStatusMedia {
         id: String,
     },

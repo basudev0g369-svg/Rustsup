@@ -69,22 +69,37 @@ pub enum Ring {
     Bubbly,
     Marimba,
     Pulse,
-    /// An audio file of the reader's.
-    File,
 }
 
-static CHOSEN: std::sync::Mutex<(Ring, Option<std::path::PathBuf>)> =
-    std::sync::Mutex::new((Ring::Classic, None));
+/// The reader's own files, by which sound they replace: "incoming",
+/// "outgoing", "ended", "mute" and "unmute".
+pub type Files = std::collections::BTreeMap<String, std::path::PathBuf>;
 
-fn chosen() -> (Ring, Option<std::path::PathBuf>) {
-    CHOSEN.lock().unwrap_or_else(|p| p.into_inner()).clone()
-}
+static CHOSEN: std::sync::Mutex<(Ring, Files)> =
+    std::sync::Mutex::new((Ring::Classic, Files::new()));
+/// Raised to stop the sound being tried.
+static PREVIEW: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-pub fn choose(ring: Ring, file: Option<&std::path::Path>) {
+pub fn choose(ring: Ring, files: &Files) {
     let mut chosen = CHOSEN.lock().unwrap_or_else(|p| p.into_inner());
-    if chosen.0 != ring || chosen.1.as_deref() != file {
-        *chosen = (ring, file.map(std::path::Path::to_path_buf));
+    if chosen.0 != ring || &chosen.1 != files {
+        *chosen = (ring, files.clone());
     }
+}
+
+fn ring() -> Ring {
+    CHOSEN.lock().unwrap_or_else(|p| p.into_inner()).0
+}
+
+/// The reader's file for a sound, opened, when there is a readable one.
+fn own(name: &str) -> Option<rodio::Decoder<std::io::BufReader<std::fs::File>>> {
+    let path = CHOSEN
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .1
+        .get(name)
+        .cloned()?;
+    rodio::Decoder::try_from(std::fs::File::open(path).ok()?).ok()
 }
 
 /// Short bell notes: when each starts, its pitch and how fast it dies.
@@ -109,7 +124,7 @@ fn notes(seconds: f32, notes: &[(f32, f32)], decay: f32) -> Vec<f32> {
 
 fn ring_samples(ring: Ring) -> Vec<f32> {
     match ring {
-        Ring::Classic | Ring::File => ringtone(),
+        Ring::Classic => ringtone(),
         Ring::Bubbly => notes(
             2.4,
             &[
@@ -136,37 +151,45 @@ fn ring_samples(ring: Ring) -> Vec<f32> {
     }
 }
 
-/// Plays the chosen ringtone once, or a few seconds of it, to try it.
-pub fn preview() {
-    std::thread::spawn(|| {
-        let Ok(device) = crate::audio::open_output(None) else {
-            return;
-        };
-        let player = rodio::Player::connect_new(device.mixer());
-        append(&player, Tone::Ringtone);
-        std::thread::sleep(Duration::from_secs(3));
-        player.stop();
-    });
+/// Plays one of the call's sounds in full, the reader's file or the built-in.
+fn play(name: &'static str, player: &rodio::Player) {
+    if let Some(sound) = own(name) {
+        player.append(sound);
+        return;
+    }
+    let built = match name {
+        "incoming" => ring_samples(ring()),
+        "outgoing" => cycle(Tone::Ringback),
+        "mute" => notes(0.3, &[(0.0, 520.0), (0.08, 350.0)], 0.05),
+        "unmute" => notes(0.3, &[(0.0, 350.0), (0.08, 520.0)], 0.05),
+        _ => notes(0.6, &[(0.0, 660.0), (0.12, 520.0), (0.24, 392.0)], 0.08),
+    };
+    player.append(samples(built));
 }
 
-/// A falling pair of notes for muting and a rising pair for unmuting.
-pub fn mute_sound(muted: bool) {
+/// Plays a sound once on its own thread, until it ends or is stopped.
+pub fn sound(name: &'static str) {
+    use std::sync::atomic::Ordering;
     if cfg!(test) {
         return;
     }
+    let generation = PREVIEW.load(Ordering::Relaxed);
     std::thread::spawn(move || {
         let Ok(device) = crate::audio::open_output(None) else {
             return;
         };
-        let (first, second) = if muted {
-            (520.0, 350.0)
-        } else {
-            (350.0, 520.0)
-        };
         let player = rodio::Player::connect_new(device.mixer());
-        player.append(samples(notes(0.3, &[(0.0, first), (0.08, second)], 0.05)));
-        std::thread::sleep(Duration::from_millis(450));
+        play(name, &player);
+        while !player.empty() && PREVIEW.load(Ordering::Relaxed) == generation {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(80));
     });
+}
+
+/// Stops whatever is being tried.
+pub fn stop_sounds() {
+    PREVIEW.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 fn samples(samples: Vec<f32>) -> SamplesBuffer {
@@ -179,21 +202,21 @@ fn samples(samples: Vec<f32>) -> SamplesBuffer {
 
 /// Queues the tone on the player, repeating until it is stopped.
 fn append(player: &rodio::Player, tone: Tone) {
-    if tone == Tone::Ringback {
-        player.append(samples(cycle(tone)).repeat_infinite());
-        return;
-    }
-    let (ring, file) = chosen();
-    if ring == Ring::File
-        && let Some(path) = file
-        && let Some(sound) = std::fs::File::open(path)
-            .ok()
-            .and_then(|file| rodio::Decoder::try_from(file).ok())
-    {
+    let name = if tone == Tone::Ringback {
+        "outgoing"
+    } else {
+        "incoming"
+    };
+    if let Some(sound) = own(name) {
         player.append(sound.repeat_infinite());
         return;
     }
-    player.append(samples(ring_samples(ring)).repeat_infinite());
+    let built = if tone == Tone::Ringback {
+        cycle(tone)
+    } else {
+        ring_samples(ring())
+    };
+    player.append(samples(built).repeat_infinite());
 }
 
 pub struct Tones {

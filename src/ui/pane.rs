@@ -122,7 +122,11 @@ pub(super) fn docked(
     .default_size(wanted)
     .size_range(min..=max)
     .show_separator_line(false)
-    .frame(Frame::new().fill(palette.panel).inner_margin(Margin::ZERO))
+    .frame(
+        Frame::new()
+            .fill(super::panel_style(app).panel_fill(palette.panel))
+            .inner_margin(Margin::ZERO),
+    )
     .show(ui, |ui| contents(app, ui));
     let rect = response.response.rect;
     ui.painter().vline(
@@ -168,7 +172,7 @@ pub(super) fn overlay(
         .show(ctx, |ui| {
             ui.set_clip_rect(rect.expand2(vec2(24.0, 0.0)));
             Frame::new()
-                .fill(palette.panel)
+                .fill(super::panel_style(app).panel_fill(palette.panel))
                 .shadow(egui::epaint::Shadow {
                     offset: [if rtl { 4 } else { -4 }, 0],
                     blur: 16,

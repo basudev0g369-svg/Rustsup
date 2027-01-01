@@ -102,14 +102,54 @@ fn color(ui: &mut egui::Ui, label: &str, value: &mut [u8; 3]) {
     });
 }
 
+/// A small picture of the call screen with the current glass.
+fn call_preview(app: &mut App, ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 150.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let glassy = app.settings.style.panel_effect != PanelEffect::Tinted;
+    if glassy {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        child.set_clip_rect(rect.intersect(ui.clip_rect()));
+        crate::wallpaper::paint_rect(&child, rect, &app.wallpaper());
+    }
+    let card = rect.shrink2(vec2(rect.width() * 0.2, 8.0));
+    let fill = Color32::from_rgb(17, 18, 20);
+    painter.rect_filled(
+        card,
+        20.0,
+        fill.gamma_multiply(if glassy { 0.75 } else { 1.0 }),
+    );
+    painter.rect_stroke(
+        card,
+        20.0,
+        Stroke::new(1.0, Color32::from_white_alpha(60)),
+        StrokeKind::Inside,
+    );
+    let face = pos2(card.center().x, card.top() + 44.0);
+    painter.circle_filled(face, 24.0, app.palette.sender(0.55));
+    painter.circle_stroke(face, 27.0, Stroke::new(2.5, Color32::from_rgb(35, 165, 90)));
+    painter.text(
+        face + vec2(0.0, 40.0),
+        Align2::CENTER_CENTER,
+        "Mira · 0:42",
+        theme::semibold(13.0),
+        Color32::WHITE,
+    );
+    for (index, red) in [(-1.0, false), (0.0, false), (1.0, true)] {
+        let at = pos2(card.center().x + index * 44.0, card.bottom() - 24.0);
+        let color = if red {
+            Color32::from_rgb(218, 55, 60)
+        } else {
+            Color32::from_gray(49)
+        };
+        painter.circle_filled(at, 15.0, color);
+    }
+}
+
 fn call_controls(app: &mut App, ui: &mut egui::Ui) {
     use crate::call_tones::Ring;
-    if let Some(path) = crate::extras::take_ringtone() {
-        app.settings.call_ringtone_file = Some(path);
-        app.settings.style.ring = Ring::File;
-        app.actions.push(Action::SettingsChanged);
-    }
-    ui.label("Incoming call sound");
+    call_preview(app, ui);
+    ui.label("Ringtone (your own files are under Settings → Notifications)");
     chips(
         ui,
         &mut app.settings.style.ring,
@@ -118,19 +158,16 @@ fn call_controls(app: &mut App, ui: &mut egui::Ui) {
             (Ring::Bubbly, "Bubbly"),
             (Ring::Marimba, "Marimba"),
             (Ring::Pulse, "Pulse"),
-            (Ring::File, "My file"),
         ],
     );
     ui.horizontal(|ui| {
-        if ui.button("Choose a sound file…").clicked() {
-            crate::extras::pick_ringtone(ui.ctx().clone());
-        }
         if ui.button("▶ Try it").clicked() {
-            crate::call_tones::choose(
-                app.settings.style.ring,
-                app.settings.call_ringtone_file.as_deref(),
-            );
-            crate::call_tones::preview();
+            crate::call_tones::stop_sounds();
+            crate::call_tones::choose(app.settings.style.ring, &app.settings.call_sounds);
+            crate::call_tones::sound("incoming");
+        }
+        if ui.button("Stop").clicked() {
+            crate::call_tones::stop_sounds();
         }
     });
     ui.checkbox(

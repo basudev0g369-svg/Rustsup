@@ -219,7 +219,8 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
     let (bar, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), PIN_ROW_HEIGHT), Sense::click());
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter().rect_filled(
+    let pane = crate::style::glass(
+        ui.ctx(),
         bar,
         0.0,
         if response.hovered() {
@@ -228,6 +229,19 @@ fn pin_banner(app: &mut App, ui: &mut egui::Ui, chat: &Chat) {
             palette.panel
         },
     );
+    if let Some(pane) = pane {
+        ui.painter().add(pane);
+    } else {
+        ui.painter().rect_filled(
+            bar,
+            0.0,
+            if response.hovered() {
+                palette.surface_hover
+            } else {
+                palette.panel
+            },
+        );
+    }
     // Newest pin at the bottom, so the bar fills upward as pins are added.
     let segments = pin_bar_segments(bar.top() + 8.0, bar.height() - 16.0, rows.len());
     let left = bar.left() + PIN_ROW_INSET;
@@ -1587,7 +1601,6 @@ fn attachment_review(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> Option<bo
 /// Draws the composer and queues sends with the originating account and selected mentions.
 fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<bool>) {
     let palette = app.palette;
-    let pane = ui.painter().add(egui::Shape::Noop);
     let shown = egui::Panel::bottom("composer")
         .show_separator_line(false)
         .frame(
@@ -2343,9 +2356,6 @@ fn composer(app: &mut App, ui: &mut egui::Ui, chat: &Chat, review_send: Option<b
                 });
             }
         });
-    if let Some(shape) = crate::style::glass(ui.ctx(), shown.response.rect, 0.0, palette.panel) {
-        ui.painter().set(pane, shape);
-    }
     // A bottom panel is placed from last frame's height. When the composer
     // grows or shrinks, lay the frame out again so it never shows the field
     // hanging below the window or a gap above it for a frame.
@@ -3391,6 +3401,13 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
     // reader is attached, like the rows' labels, once the list's node exists.
     let list_label =
         || crate::a11y::messages_list_label(app.locale, &app.chat_title(chat), chat.is_group());
+    let uploading: Vec<(String, u8)> = app
+        .uploads
+        .iter()
+        .filter(|upload| upload.chat == chat.id)
+        .map(|upload| (upload.name.clone(), upload.percent))
+        .collect();
+    let preparing = crate::extras::preparing(&chat.id);
     let view = View {
         style: app.settings.style,
         link_pictures: app.dirs.cache.join("link-pictures").into(),
@@ -4564,6 +4581,12 @@ fn messages(app: &mut App, ui: &mut egui::Ui, chat: &Chat, under: f32) {
                             pin_notice(ui, &palette, view.locale, view.names_or, notice);
                         });
                     }
+                    if !cfg!(test) && (!uploading.is_empty() || preparing > 0) {
+                        let rect = view_rect(ui);
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                            outgoing_placeholders(ui, &palette, &uploading, preparing);
+                        });
+                    }
                     if !typing.is_empty() {
                         let rect = view_rect(ui);
                         ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
@@ -5172,6 +5195,84 @@ fn phone_history_link(
 }
 
 /// Live chat activity with stacked avatars, typing dots, and a recording icon.
+/// A turning ring over a picture of yours that has not left yet.
+fn uploading_mark(ui: &mut egui::Ui, message: &Message, picture: Rect) {
+    if cfg!(test) || !message.from_me || message.status != Delivery::Pending {
+        return;
+    }
+    let ring = Rect::from_center_size(picture.center(), Vec2::splat(34.0));
+    ui.painter()
+        .circle_filled(ring.center(), 24.0, Color32::from_black_alpha(140));
+    egui::Spinner::new()
+        .color(Color32::WHITE)
+        .paint_at(ui, ring);
+}
+
+/// What is still on its way out of this chat, shown where it will land: the
+/// file's picture, how far it has got, or the sticker being made.
+fn outgoing_placeholders(
+    ui: &mut egui::Ui,
+    palette: &Palette,
+    uploads: &[(String, u8)],
+    preparing: usize,
+) {
+    let rows = uploads
+        .iter()
+        .map(|(name, percent)| (Some(name.as_str()), *percent))
+        .chain((0..preparing).map(|_| (None, 0)));
+    for (name, percent) in rows {
+        ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+            ui.add_space(12.0);
+            Frame::new()
+                .fill(palette.bubble_out)
+                .corner_radius(14)
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        let path = name.and_then(crate::extras::sending_path).filter(|path| {
+                            matches!(
+                                path.extension()
+                                    .and_then(|e| e.to_str())
+                                    .map(str::to_ascii_lowercase)
+                                    .as_deref(),
+                                Some("png" | "jpg" | "jpeg" | "webp" | "gif")
+                            )
+                        });
+                        let size = if path.is_some() || name.is_none() {
+                            vec2(200.0, 160.0)
+                        } else {
+                            vec2(220.0, 56.0)
+                        };
+                        let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                        ui.painter()
+                            .rect_filled(rect, 10.0, Color32::from_black_alpha(60));
+                        if let Some(path) = path {
+                            egui::Image::new(format!("file://{}", path.display()))
+                                .corner_radius(10)
+                                .paint_at(ui, rect);
+                        }
+                        let ring = Rect::from_center_size(rect.center(), Vec2::splat(30.0));
+                        ui.painter().circle_filled(
+                            ring.center(),
+                            22.0,
+                            Color32::from_black_alpha(150),
+                        );
+                        egui::Spinner::new()
+                            .color(Color32::WHITE)
+                            .paint_at(ui, ring);
+                        let text = match name {
+                            None => "Preparing sticker…".to_owned(),
+                            Some(_) if percent >= 100 => "Sending…".to_owned(),
+                            Some(_) => format!("Uploading {percent}%"),
+                        };
+                        theme::text(ui, &text, theme::regular(12.0), palette.text);
+                    });
+                });
+        });
+        ui.add_space(4.0);
+    }
+}
+
 fn typing_bubble(ui: &mut egui::Ui, view: &View<'_>, typers: &[(String, String, ChatActivity)]) {
     let palette = view.palette;
     super::mirror::horizontal(ui, view.locale.rtl(), |ui| {
@@ -6526,14 +6627,18 @@ fn bubble_frame(
                         .scope(|ui| content(ui, view, message, width, reserve, actions))
                         .response
                         .rect;
-                    // The time stays under the loose media, at its outer
-                    // edge, however wide the quote's card above it is.
-                    let (row, _) = ui.allocate_exact_size(
-                        vec2(ui.min_rect().width().max(reserve), FOOTER_HEIGHT),
-                        Sense::hover(),
-                    );
-                    let right = media.right().max(row.left() + reserve).min(row.right());
-                    Some(Rect::from_x_y_ranges(row.left()..=right, row.y_range()))
+                    if time_over_picture(message) {
+                        Some(media)
+                    } else {
+                        // The time stays under the loose media, at its outer
+                        // edge, however wide the quote's card above it is.
+                        let (row, _) = ui.allocate_exact_size(
+                            vec2(ui.min_rect().width().max(reserve), FOOTER_HEIGHT),
+                            Sense::hover(),
+                        );
+                        let right = media.right().max(row.left() + reserve).min(row.right());
+                        Some(Rect::from_x_y_ranges(row.left()..=right, row.y_range()))
+                    }
                 }
                 Some(width) => {
                     if let Some(quoted) = &message.quoted {
@@ -7580,7 +7685,12 @@ fn footer_width(
 /// Whether the message's time and ticks sit over its picture rather than
 /// on a line of their own: a picture without a caption, as in WhatsApp.
 fn time_over_picture(message: &Message) -> bool {
-    matches!(message.content, Content::Image { caption: None, .. })
+    match message.content {
+        Content::Image { caption: None, .. } => true,
+        // A sticker carries its time on its corner, not on a line of its own.
+        Content::Sticker { .. } => true,
+        _ => false,
+    }
 }
 
 /// The ticks a message in this view shows (see [`display_delivery`]).
@@ -7617,6 +7727,7 @@ pub(super) fn display_delivery(
 /// itself. A quote or the forwarded label keeps the bubble around it.
 fn bare_picture(palette: &Palette, message: &Message) -> bool {
     palette.bubbles == theme::BubbleStyle::Messages
+        && matches!(message.content, Content::Image { .. })
         && time_over_picture(message)
         && message.quoted.is_none()
         && !message.forwarded
@@ -7667,15 +7778,23 @@ fn footer_over_picture(
         + failed.as_ref().map_or(0.0, |galley| galley.size().x + 6.0)
         + tick_width
         + marks;
-    let row = Rect::from_min_max(
-        pos2(
-            picture.right() - OVER_PICTURE_INSET.x - width,
-            picture.bottom() - OVER_PICTURE_INSET.y - 15.0,
-        ),
-        picture.right_bottom() - OVER_PICTURE_INSET,
-    );
+    // A sticker is cut out and often lettered to its edges, so its time
+    // stands beside it: left of one of yours, right of one received.
+    let beside = matches!(message.content, Content::Sticker { .. });
+    let bottom = picture.bottom() - OVER_PICTURE_INSET.y;
+    let left = match (beside, message.from_me) {
+        (false, _) => picture.right() - OVER_PICTURE_INSET.x - width,
+        (true, true) => picture.left() - 12.0 - width,
+        (true, false) => picture.right() + 12.0,
+    };
+    let row = Rect::from_min_size(pos2(left, bottom - 15.0), vec2(width, 15.0));
     if ui.is_rect_visible(picture) {
-        let scrim = row.expand2(vec2(6.0, 2.0)).intersect(picture);
+        let scrim = row.expand2(vec2(6.0, 2.0));
+        let scrim = if beside {
+            scrim
+        } else {
+            scrim.intersect(picture)
+        };
         ui.painter()
             .rect_filled(scrim, scrim.height() / 2.0, Color32::from_black_alpha(110));
     }
@@ -7846,13 +7965,6 @@ fn footer(
             rect
         }
     };
-    if matches!(message.content, Content::Sticker { .. }) && ui.is_rect_visible(rect) {
-        ui.painter().rect_filled(
-            rect.expand2(vec2(7.0, 3.0)),
-            10.0,
-            Color32::from_black_alpha(150),
-        );
-    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             footer_id(&message.chat, &message.id),
@@ -9734,7 +9846,8 @@ fn content(
             if let Some(audio) = audio {
                 sticker_sound(ui, view, message, audio, drawn, actions);
             }
-            None
+            uploading_mark(ui, message, drawn);
+            time_over_picture(message).then_some(drawn)
         }
         Content::Video {
             caption,

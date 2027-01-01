@@ -28688,7 +28688,10 @@ mod tests {
                         })
                         .expect("the time is drawn");
                     assert!(footer.top() > card.bottom());
-                    assert!(bubble.contains_rect(footer));
+                    // A sticker's time stands beside it instead.
+                    if kind != "sticker" {
+                        assert!(bubble.contains_rect(footer));
+                    }
                 }
             }
         }

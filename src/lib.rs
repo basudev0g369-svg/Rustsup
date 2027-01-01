@@ -72,4 +72,5 @@ pub mod util;
 pub mod video;
 pub mod video_rate;
 pub mod voice;
+pub mod voice_fx;
 pub mod wallpaper;

@@ -131,13 +131,28 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                 ui.centered_and_justified(|ui| ui.label("Choose a channel"));
                 return;
             };
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.add_space(14.0);
-                widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None);
-                theme::text(ui, &channel.name, theme::semibold(16.0), palette.text);
-            });
-            ui.add_space(8.0);
+            // The same glass bar a chat has at its top.
+            let pane = ui.painter().add(egui::Shape::Noop);
+            let header = egui::Frame::new()
+                .inner_margin(egui::Margin::symmetric(16, 10))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None);
+                        ui.add_space(8.0);
+                        ui.vertical(|ui| {
+                            theme::text(ui, &channel.name, theme::semibold(15.0), palette.text);
+                            theme::text(ui, "Channel", theme::regular(12.0), palette.secondary);
+                        });
+                    });
+                })
+                .response
+                .rect;
+            let glass = crate::style::glass(ui.ctx(), header, 0.0, palette.panel);
+            ui.painter().set(
+                pane,
+                glass.unwrap_or_else(|| egui::Shape::rect_filled(header, 0.0, palette.panel)),
+            );
             let posts = extras::posts(&channel.id);
             if posts.is_none() {
                 ui.label("    Loading posts…");
@@ -150,31 +165,75 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     for post in posts.iter().flatten() {
-                        bubble(ui, &palette, &channel.id, post);
+                        bubble(app, ui, &palette, &channel.id, post);
                         ui.add_space(6.0);
                     }
                 });
         });
 }
 
-/// A post as an incoming message is drawn.
-fn bubble(ui: &mut egui::Ui, palette: &theme::Palette, channel: &str, post: &extras::Post) {
+const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// A post as an incoming message is drawn, with its reactions under it.
+fn bubble(
+    app: &App,
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    channel: &str,
+    post: &extras::Post,
+) {
+    let react = |reaction: &str| {
+        app.backend.send(Command::ReactChannel {
+            channel: channel.to_owned(),
+            post: post.id,
+            reaction: reaction.to_owned(),
+        });
+    };
     ui.horizontal(|ui| {
         ui.add_space(20.0);
-        egui::Frame::new()
-            .fill(palette.bubble_in)
-            .corner_radius(12)
-            .inner_margin(6)
-            .show(ui, |ui| {
-                ui.vertical(|ui| {
-                    let width = (ui.available_width() - 40.0).clamp(160.0, 360.0);
+        ui.vertical(|ui| {
+            egui::Frame::new()
+                .fill(palette.bubble_in)
+                .corner_radius(12)
+                .inner_margin(6)
+                .show(ui, |ui| {
+                    let width = (ui.available_width() - 80.0).clamp(160.0, 380.0);
                     ui.set_width(width);
                     if let Some(bytes) = &post.picture {
-                        let uri = format!("bytes://channel-{channel}-{}", post.id);
+                        // A new address when the full picture replaces the preview.
+                        let uri = format!("bytes://channel-{channel}-{}-{}", post.id, post.full);
                         ui.ctx().include_bytes(uri.clone(), bytes.to_vec());
-                        ui.add(egui::Image::new(uri).fit_to_exact_size(egui::vec2(width, width)));
+                        let picture = ui.add(
+                            egui::Image::new(uri)
+                                .max_size(egui::vec2(width, 480.0))
+                                .fit_to_original_size(f32::INFINITY)
+                                .corner_radius(10)
+                                .sense(egui::Sense::click()),
+                        );
+                        if let Some(video) = &post.video {
+                            ui.painter().circle_filled(
+                                picture.rect.center(),
+                                22.0,
+                                egui::Color32::from_black_alpha(150),
+                            );
+                            theme::paint_icon(
+                                ui,
+                                theme::Icon::Play,
+                                egui::Rect::from_center_size(
+                                    picture.rect.center(),
+                                    egui::Vec2::splat(22.0),
+                                ),
+                                22.0,
+                                egui::Color32::WHITE,
+                            );
+                            if picture.clicked() {
+                                app.backend.send(Command::OpenChannelVideo(video.to_vec()));
+                            }
+                        }
                     }
-                    ui.add(egui::Label::new(&post.text).wrap());
+                    if !post.text.is_empty() {
+                        ui.add(egui::Label::new(&post.text).wrap());
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         theme::text(
                             ui,
@@ -184,6 +243,24 @@ fn bubble(ui: &mut egui::Ui, palette: &theme::Palette, channel: &str, post: &ext
                         );
                     });
                 });
+            ui.horizontal_wrapped(|ui| {
+                ui.set_max_width(400.0);
+                for (code, count) in &post.reactions {
+                    if ui.button(format!("{code} {count}")).clicked() {
+                        react(code);
+                    }
+                }
+                ui.menu_button("☺+", |ui| {
+                    ui.horizontal(|ui| {
+                        for code in REACTIONS {
+                            if ui.button(code).clicked() {
+                                react(code);
+                                ui.close();
+                            }
+                        }
+                    });
+                });
             });
+        });
     });
 }

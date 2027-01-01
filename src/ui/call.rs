@@ -63,6 +63,9 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
                 palette.window
             };
             ui.painter().rect_filled(window, 0.0, backdrop);
+            if backdrop != Color32::BLACK {
+                self::backdrop(app, ui, window, backdrop);
+            }
             // Clicks and scrolling stop here rather than reaching the chat
             // drawn underneath.
             ui.interact(
@@ -116,23 +119,28 @@ pub fn is_mini(ctx: &egui::Context) -> bool {
         .is_some()
 }
 
+fn size_id() -> egui::Id {
+    egui::Id::unique("mini-call-full-size")
+}
+
+/// Keeps the full window's size to return to. A minimised window has none.
+pub fn remember_size(ctx: &egui::Context, size: egui::Vec2, maximized: bool) {
+    ctx.data_mut(|data| data.insert_temp(size_id(), (size, maximized)));
+}
+
 /// Shrinks the window to the call, on top of other programs.
 pub fn enter_mini(ctx: &egui::Context) {
     use egui::ViewportCommand as Command;
-    let (size, maximized) = ctx.input(|input| {
-        let view = input.viewport();
-        (
-            view.inner_rect
-                .map_or(vec2(1100.0, 720.0), |rect| rect.size()),
-            view.maximized.unwrap_or(false),
-        )
-    });
-    ctx.data_mut(|data| data.insert_temp(mini_id(), (size, maximized)));
+    let full = ctx
+        .data(|data| data.get_temp::<(egui::Vec2, bool)>(size_id()))
+        .unwrap_or((vec2(1100.0, 720.0), false));
+    ctx.data_mut(|data| data.insert_temp(mini_id(), full));
     for command in [
         Command::Maximized(false),
         Command::MinInnerSize(vec2(300.0, 190.0)),
         Command::InnerSize(vec2(320.0, 200.0)),
         Command::WindowLevel(egui::WindowLevel::AlwaysOnTop),
+        Command::Focus,
     ] {
         ctx.send_viewport_cmd(command);
     }
@@ -167,11 +175,12 @@ pub fn mini(app: &mut App, ui: &mut egui::Ui) {
     let status = status(app.locale, &call);
     let area = ui.max_rect();
     ui.painter().rect_filled(area, 0.0, palette.window);
+    backdrop(app, ui, area, palette.window);
     ui.vertical_centered(|ui| {
         ui.add_space(16.0);
         let face = widgets::avatar(ui, &palette, &name, &call.chat, 58.0, picture.as_deref());
-        // The green ring of someone on the line.
-        if call.phase.is_connected() {
+        // The green ring shows only while they speak.
+        if call.phase.is_connected() && crate::voice_fx::peer_speaking() {
             ui.painter().circle_stroke(
                 face.rect.center(),
                 31.0,
@@ -214,7 +223,18 @@ pub fn mini(app: &mut App, ui: &mut egui::Ui) {
         });
     });
     ui.ctx()
-        .request_repaint_after(std::time::Duration::from_secs(1));
+        .request_repaint_after(std::time::Duration::from_millis(200));
+}
+
+/// Frosted or liquid glass behind the call, as the side panels have.
+fn backdrop(app: &App, ui: &mut egui::Ui, area: Rect, color: Color32) {
+    if !crate::style::glass_on(ui.ctx()) {
+        return;
+    }
+    crate::wallpaper::paint_rect(ui, area, &app.wallpaper());
+    if let Some(pane) = crate::style::glass(ui.ctx(), area, 0.0, color) {
+        ui.painter().add(pane);
+    }
 }
 
 /// The call screen's dark colours, whatever the app's theme.
@@ -409,7 +429,18 @@ fn live(
                 let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
                 paint_link_avatar(ui, palette, rect);
             } else {
-                widgets::avatar(ui, palette, peer, &call.chat, size, picture);
+                let face = widgets::avatar(ui, palette, peer, &call.chat, size, picture);
+                if call.phase.is_connected() && !cfg!(test) {
+                    if crate::voice_fx::peer_speaking() {
+                        ui.painter().circle_stroke(
+                            face.rect.center(),
+                            size / 2.0 + 5.0,
+                            egui::Stroke::new(4.0, Color32::from_rgb(35, 165, 90)),
+                        );
+                    }
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(150));
+                }
             }
             ui.add_space(18.0);
             theme::text(ui, peer, theme::bold(26.0), palette.text);
@@ -929,6 +960,17 @@ fn device_menu(
                 let selected = current.as_deref() == Some(id.as_str());
                 if widgets::menu_item(ui, palette, check(selected), name) {
                     actions.push(Some(id.clone()));
+                }
+            }
+            if kind == DeviceKind::Microphone && !cfg!(test) {
+                ui.separator();
+                theme::text(ui, "Voice changer", theme::medium(12.0), palette.secondary);
+                for (index, voice) in crate::voice_fx::VOICES.iter().enumerate() {
+                    let index = index as u8;
+                    let selected = crate::voice_fx::chosen() == index;
+                    if widgets::menu_item(ui, palette, check(selected), voice) {
+                        crate::voice_fx::choose(index);
+                    }
                 }
             }
         });

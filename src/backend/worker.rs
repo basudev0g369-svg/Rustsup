@@ -43,6 +43,12 @@ mod blocking;
 mod bot_names;
 mod bot_replies;
 mod calls;
+/// The most a channel's picture or video may take.
+fn channel_limits() -> whatsapp_rust::download::DownloadLimits {
+    const MOST: u64 = 200 * 1024 * 1024;
+    whatsapp_rust::download::DownloadLimits::new(MOST, MOST)
+}
+
 #[cfg(test)]
 mod catch_up_bench;
 mod channel_pictures;
@@ -7737,6 +7743,56 @@ impl Worker {
         });
     }
 
+    fn react_channel(&mut self, channel: String, post: u64, reaction: String) {
+        let (Some(client), Ok(jid)) = (self.connected_client(), channel.parse::<Jid>()) else {
+            return;
+        };
+        tokio::spawn(async move {
+            match client
+                .newsletter()
+                .send_reaction_raw(&jid, post, &reaction)
+                .await
+            {
+                Ok(_) => crate::extras::add_reaction(&channel, post, &reaction),
+                Err(error) => log::warn!("could not react in a channel: {error}"),
+            }
+        });
+    }
+
+    fn open_channel_video(&mut self, message: Vec<u8>) {
+        let Some(client) = self.connected_client() else {
+            return;
+        };
+        let dir = self.dirs.media_cache_dir().join("channels");
+        tokio::spawn(async move {
+            let Ok(message) = wa::Message::decode_from_slice(&message[..]) else {
+                return;
+            };
+            let Some(video) = message.video_message.as_option() else {
+                return;
+            };
+            let name = video
+                .file_sha256
+                .as_deref()
+                .map(|hash| hash.iter().take(12).map(|b| format!("{b:02x}")).collect())
+                .unwrap_or_else(|| "video".to_owned());
+            let name: String = name;
+            let path = dir.join(format!("{name}.mp4"));
+            if !path.is_file() {
+                let Ok(bytes) = client.download(video, channel_limits()).await else {
+                    log::warn!("could not download a channel video");
+                    return;
+                };
+                if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&path, bytes).is_err() {
+                    return;
+                }
+            }
+            if let Err(error) = open::that_detached(&path) {
+                log::warn!("could not open a channel video: {error}");
+            }
+        });
+    }
+
     fn load_channel_posts(&mut self, id: String) {
         let (Some(client), Ok(jid)) = (self.connected_client(), id.parse::<Jid>()) else {
             crate::extras::set_posts(id, Vec::new());
@@ -7747,37 +7803,65 @@ impl Worker {
             if let Err(error) = &found {
                 log::warn!("could not read a channel: {error}");
             }
+            let found = found.unwrap_or_default();
             let mut posts: Vec<_> = found
-                .unwrap_or_default()
                 .iter()
                 .filter_map(|post| {
                     let message = post.message.as_ref()?;
-                    let text = match classify(message)? {
-                        Content::Text { text, .. } => text,
-                        other => other.summary(),
+                    let image = message.image_message.as_option();
+                    let video = message.video_message.as_option();
+                    // A picture's own words, without a "Photo:" before them.
+                    let text = if let Some(image) = image {
+                        image.caption.clone().unwrap_or_default()
+                    } else if let Some(video) = video {
+                        video.caption.clone().unwrap_or_default()
+                    } else {
+                        match classify(message)? {
+                            Content::Text { text, .. } => text,
+                            other => other.summary(),
+                        }
                     };
-                    let picture = message
-                        .image_message
-                        .as_option()
+                    let picture = image
                         .and_then(|image| image.jpeg_thumbnail.clone())
-                        .or_else(|| {
-                            message
-                                .video_message
-                                .as_option()
-                                .and_then(|video| video.jpeg_thumbnail.clone())
-                        })
+                        .or_else(|| video.and_then(|video| video.jpeg_thumbnail.clone()))
                         .filter(|bytes| !bytes.is_empty())
                         .map(|bytes| bytes.to_vec().into());
                     Some(crate::extras::Post {
                         text,
                         picture,
+                        full: false,
+                        video: video.map(|_| message.encode_to_vec().into()),
+                        reactions: post
+                            .reactions
+                            .iter()
+                            .map(|reaction| (reaction.code.clone(), reaction.count))
+                            .collect(),
                         id: post.server_id,
                         at: post.timestamp as i64,
                     })
                 })
                 .collect();
             posts.sort_by_key(|post| post.id);
-            crate::extras::set_posts(id, posts);
+            crate::extras::set_posts(id.clone(), posts.clone());
+            // Full pictures follow, newest first, each shown as it arrives.
+            let mut images: Vec<_> = found
+                .iter()
+                .filter_map(|post| {
+                    let image = post.message.as_ref()?.image_message.as_option()?;
+                    Some((post.server_id, image))
+                })
+                .collect();
+            images.sort_by_key(|(server_id, _)| std::cmp::Reverse(*server_id));
+            for (server_id, image) in images.into_iter().take(20) {
+                let Ok(bytes) = client.download(image, channel_limits()).await else {
+                    continue;
+                };
+                if let Some(post) = posts.iter_mut().find(|post| post.id == server_id) {
+                    post.picture = Some(bytes.into());
+                    post.full = true;
+                    crate::extras::set_posts(id.clone(), posts.clone());
+                }
+            }
         });
     }
 
@@ -8914,6 +8998,12 @@ impl Worker {
             Command::FetchStatusMedia { id } => self.fetch_status_media(id),
             Command::LoadChannels => self.load_channels(),
             Command::LoadChannelPosts(id) => self.load_channel_posts(id),
+            Command::ReactChannel {
+                channel,
+                post,
+                reaction,
+            } => self.react_channel(channel, post, reaction),
+            Command::OpenChannelVideo(message) => self.open_channel_video(message),
             Command::StatusPosted {
                 session,
                 attempt,

@@ -187,6 +187,31 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     // too little room for it and the conversation, the list and the rail
     // step aside while the panel is open. The Calls tab's history needs the
     // full list pane: only the chats collapse into the rail's avatars.
+    let scene = (background_behind_panels(app)
+        && app.settings.style.panel_effect != crate::style::PanelEffect::Tinted)
+        .then(|| {
+            let style = app.settings.style;
+            let picture = app
+                .account()
+                .settings
+                .wallpaper_image
+                .as_ref()
+                .and_then(|path| crate::wallpaper::blurred(ui.ctx(), path))
+                .map(|texture| {
+                    (
+                        texture.id(),
+                        texture.resolution().map(|side| side as f32).into(),
+                    )
+                });
+            crate::style::Scene {
+                picture,
+                window: ui.max_rect(),
+                opacity: style.image_opacity,
+                tint: style.panel_opacity,
+                liquid: style.panel_effect == crate::style::PanelEffect::Liquid,
+            }
+        });
+    crate::style::set_scene(ui.ctx(), scene);
     if call::is_mini(ui.ctx()) && app.call.is_some() {
         call::mini(app, ui);
         return;
@@ -218,31 +243,6 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     }
     // Slower than egui's twelfth of a second, so hovers and panels ease.
     ui.ctx().all_styles_mut(|style| style.animation_time = 0.16);
-    let scene = (background_behind_panels(app)
-        && app.settings.style.panel_effect != crate::style::PanelEffect::Tinted)
-        .then(|| {
-            let style = app.settings.style;
-            let picture = app
-                .account()
-                .settings
-                .wallpaper_image
-                .as_ref()
-                .and_then(|path| crate::wallpaper::blurred(ui.ctx(), path))
-                .map(|texture| {
-                    (
-                        texture.id(),
-                        texture.resolution().map(|side| side as f32).into(),
-                    )
-                });
-            crate::style::Scene {
-                picture,
-                window: ui.max_rect(),
-                opacity: style.image_opacity,
-                tint: style.panel_opacity,
-                liquid: style.panel_effect == crate::style::PanelEffect::Liquid,
-            }
-        });
-    crate::style::set_scene(ui.ctx(), scene);
     if background_behind_panels(app) {
         // Painted first, so the panels and the conversation lie over it.
         // The conversation draws it sharp again over its own part.
@@ -464,7 +464,7 @@ pub(crate) fn panel_style(app: &App) -> crate::style::Style {
 pub(crate) fn background_behind_panels(app: &App) -> bool {
     app.settings.style.behind_sidebar
         && (app.account().settings.wallpaper_image.is_some() || app.settings.style.gradient)
-        && !matches!(app.page, Page::Settings | Page::Wallpaper)
+        && app.page != Page::Wallpaper
         && !app.palette.vibrant()
 }
 
@@ -493,7 +493,7 @@ fn central_frame(app: &App) -> Frame {
     let behind = background_behind_panels(app);
     Frame::new()
         .fill(
-            if behind && (app.page == Page::Updates || app.current_chat().is_none()) {
+            if behind && (app.page != Page::Chats || app.current_chat().is_none()) {
                 // An empty pane is tinted, so its words stay readable.
                 app.settings.style.panel_fill(background)
             } else if conversation_covers_panel || behind {

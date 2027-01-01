@@ -139,10 +139,18 @@ fn finish(chat: String, dir: &Path, made: Result<Vec<u8>, String>, ctx: &egui::C
 }
 
 pub fn giphy_sticker(chat: String, id: String, dir: PathBuf, ctx: egui::Context) {
+    locked(&PREPARING).push(chat.clone());
+    ctx.request_repaint();
     std::thread::spawn(move || {
         let made = download(&format!("https://media.giphy.com/media/{id}/200.webp"))
             .and_then(|bytes| frames(&bytes))
             .and_then(|frames| sticker(&frames));
+        {
+            let mut preparing = locked(&PREPARING);
+            if let Some(at) = preparing.iter().position(|waiting| *waiting == chat) {
+                preparing.remove(at);
+            }
+        }
         finish(chat, &dir, made, &ctx);
     });
 }
@@ -455,7 +463,12 @@ static POSTS: Mutex<Option<HashMap<String, Vec<Post>>>> = Mutex::new(None);
 #[derive(Clone, Debug)]
 pub struct Post {
     pub text: String,
+    /// The small preview until the full picture has arrived.
     pub picture: Option<Arc<[u8]>>,
+    pub full: bool,
+    /// The message itself, kept for a video so a click can fetch it.
+    pub video: Option<Arc<[u8]>>,
+    pub reactions: Vec<(String, u64)>,
     pub id: u64,
     pub at: i64,
 }
@@ -685,21 +698,61 @@ mod song_tests {
     }
 }
 
-static PICKED_RING: Mutex<Option<PathBuf>> = Mutex::new(None);
+static PICKED_SOUND: Mutex<Option<(&'static str, PathBuf)>> = Mutex::new(None);
 
-pub fn take_ringtone() -> Option<PathBuf> {
-    locked(&PICKED_RING).take()
+pub fn take_sound() -> Option<(&'static str, PathBuf)> {
+    locked(&PICKED_SOUND).take()
 }
 
-pub fn pick_ringtone(ctx: egui::Context) {
+/// Asks for a sound file to use for one of the call's sounds.
+pub fn pick_sound(name: &'static str, ctx: egui::Context) {
     std::thread::spawn(move || {
         if let Some(path) = rfd::FileDialog::new()
-            .set_title("Ringtone")
+            .set_title("Call sound")
             .add_filter("Audio", &["mp3", "wav", "ogg", "flac", "m4a"])
             .pick_file()
         {
-            *locked(&PICKED_RING) = Some(path);
+            *locked(&PICKED_SOUND) = Some((name, path));
             ctx.request_repaint();
         }
     });
+}
+
+/// Shows a reaction just sent without reading the channel again.
+pub fn add_reaction(channel: &str, post: u64, reaction: &str) {
+    let mut posts = locked(&POSTS);
+    let Some(post) = posts
+        .as_mut()
+        .and_then(|all| all.get_mut(channel))
+        .and_then(|posts| posts.iter_mut().find(|entry| entry.id == post))
+    else {
+        return;
+    };
+    match post.reactions.iter_mut().find(|(code, _)| code == reaction) {
+        Some((_, count)) => *count += 1,
+        None => post.reactions.push((reaction.to_owned(), 1)),
+    }
+}
+
+static SENDING: Mutex<Option<HashMap<String, PathBuf>>> = Mutex::new(None);
+/// Chats with a sticker still being fetched and converted.
+static PREPARING: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// Keeps where each file being sent is, to picture it while it uploads.
+pub fn remember_sending(paths: &[PathBuf]) {
+    let mut sending = locked(&SENDING);
+    let sending = sending.get_or_insert_with(HashMap::new);
+    for path in paths {
+        if let Some(name) = path.file_name() {
+            sending.insert(name.to_string_lossy().into_owned(), path.clone());
+        }
+    }
+}
+
+pub fn sending_path(name: &str) -> Option<PathBuf> {
+    locked(&SENDING).as_ref()?.get(name).cloned()
+}
+
+pub fn preparing(chat: &str) -> usize {
+    locked(&PREPARING).iter().filter(|id| *id == chat).count()
 }
