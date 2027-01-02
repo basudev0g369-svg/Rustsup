@@ -217,6 +217,16 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
             }
             slider(ui, "Picture opacity", &mut style.image_opacity, 0.0..=1.0);
             slider(ui, "Dimming", &mut style.dim, 0.0..=1.0);
+            slider(
+                ui,
+                "Glass overlay opacity",
+                &mut style.panel_opacity,
+                0.0..=1.0,
+            );
+            ui.checkbox(
+                &mut style.picture_colors,
+                "Take button colours from the picture",
+            );
             ui.checkbox(&mut style.gradient, "Gradient");
             if style.gradient {
                 color(ui, "Start colour", &mut style.gradient_from);
@@ -235,7 +245,12 @@ fn controls(app: &mut App, ui: &mut egui::Ui, tab: Tab) {
                     (PanelEffect::Liquid, "Liquid glass"),
                 ],
             );
-            slider(ui, "Panel tint", &mut style.panel_opacity, 0.2..=1.0);
+            slider(
+                ui,
+                "Glass overlay opacity",
+                &mut style.panel_opacity,
+                0.0..=1.0,
+            );
         }
         Tab::Chat => {
             let mut radius = f32::from(style.corner_radius);

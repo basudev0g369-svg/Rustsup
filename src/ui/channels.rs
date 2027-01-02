@@ -27,9 +27,16 @@ pub fn compact(app: &App, ui: &mut egui::Ui) {
     load_once(app, ui);
     let palette = app.palette;
     for channel in extras::channels().iter().flatten() {
-        let row = widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None)
-            .interact(egui::Sense::click())
-            .on_hover_text(&channel.name);
+        let row = widgets::avatar(
+            ui,
+            &palette,
+            &channel.name,
+            &channel.id,
+            40.0,
+            channel.picture.as_deref(),
+        )
+        .interact(egui::Sense::click())
+        .on_hover_text(&channel.name);
         if row.clicked() {
             open(app, ui, channel);
         }
@@ -62,6 +69,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
     }
     for channel in channels.iter().flatten() {
         // The same height, picture and text places as a row in Chats.
+        let first = ui.painter().add(egui::Shape::Noop);
         let (rect, row) =
             ui.allocate_exact_size(egui::vec2(ui.available_width(), 72.0), egui::Sense::click());
         if row.hovered() {
@@ -73,7 +81,14 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
             egui::vec2(49.0, 49.0),
         );
         let mut place = ui.new_child(egui::UiBuilder::new().max_rect(picture));
-        widgets::avatar(&mut place, &palette, &channel.name, &channel.id, 49.0, None);
+        widgets::avatar(
+            &mut place,
+            &palette,
+            &channel.name,
+            &channel.id,
+            49.0,
+            channel.picture.as_deref(),
+        );
         let words = egui::Rect::from_min_max(
             egui::pos2(picture.right() + 14.0, rect.top() + 14.0),
             egui::pos2(rect.right() - 12.0, rect.bottom() - 10.0),
@@ -89,6 +104,7 @@ pub fn list(app: &mut App, ui: &mut egui::Ui) {
                     .selectable(false),
             );
         }
+        widgets::swelling_since(ui, egui::Id::unique(("swell", &channel.id)), first, rect);
         if row.clicked() {
             open(app, ui, channel);
         }
@@ -127,7 +143,14 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
             let mut look = app.wallpaper();
             look.style = app.settings.style;
             crate::wallpaper::paint_rect(ui, ui.max_rect(), &look);
-            let Some(channel) = selected else {
+            let fresh = selected.map(|chosen| {
+                extras::channels()
+                    .into_iter()
+                    .flatten()
+                    .find(|channel| channel.id == chosen.id)
+                    .unwrap_or(chosen)
+            });
+            let Some(channel) = fresh else {
                 ui.centered_and_justified(|ui| ui.label("Choose a channel"));
                 return;
             };
@@ -138,7 +161,14 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        widgets::avatar(ui, &palette, &channel.name, &channel.id, 40.0, None);
+                        widgets::avatar(
+                            ui,
+                            &palette,
+                            &channel.name,
+                            &channel.id,
+                            40.0,
+                            channel.picture.as_deref(),
+                        );
                         ui.add_space(8.0);
                         ui.vertical(|ui| {
                             theme::text(ui, &channel.name, theme::semibold(15.0), palette.text);
@@ -173,6 +203,78 @@ pub fn page(app: &mut App, ui: &mut egui::Ui) {
 }
 
 const REACTIONS: [&str; 6] = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
+
+/// 1600 as "1.6K".
+fn short(count: u64) -> String {
+    match count {
+        0..=999 => count.to_string(),
+        1_000..=999_999 => format!("{:.1}K", count as f64 / 1e3).replace(".0K", "K"),
+        _ => format!("{:.1}M", count as f64 / 1e6).replace(".0M", "M"),
+    }
+}
+
+/// The four most used reactions and the total, as one pill. It opens all of
+/// them as larger pills to add your own.
+fn reaction_summary(
+    ui: &mut egui::Ui,
+    palette: &theme::Palette,
+    channel: &str,
+    post: &extras::Post,
+    react: &dyn Fn(&str),
+) {
+    let mut all = post.reactions.clone();
+    all.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
+    let total: u64 = all.iter().map(|(_, count)| count).sum();
+    let mut label: String = all.iter().take(4).map(|(code, _)| code.as_str()).collect();
+    if total > 0 {
+        label = format!("{label}  {}", short(total));
+    } else {
+        label = "☺+".to_owned();
+    }
+    let id = egui::Id::unique(("reactions", channel, post.id));
+    let button = ui.add(
+        egui::Button::new(label)
+            .corner_radius(14)
+            .fill(palette.bubble_in),
+    );
+    egui::Popup::menu(&button).id(id).show(|ui| {
+        ui.set_width(300.0);
+        if total > 0 {
+            theme::text(
+                ui,
+                &format!("{total} reactions"),
+                theme::semibold(15.0),
+                palette.text,
+            );
+            ui.add_space(6.0);
+        }
+        egui::ScrollArea::vertical()
+            .max_height(220.0)
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                    let unused = REACTIONS
+                        .iter()
+                        .filter(|code| !all.iter().any(|(used, _)| used == *code))
+                        .map(|code| ((*code).to_owned(), 0));
+                    for (code, count) in all.iter().cloned().chain(unused) {
+                        let text = if count == 0 {
+                            code.clone()
+                        } else {
+                            format!("{code} {}", short(count))
+                        };
+                        let pill = egui::Button::new(text)
+                            .corner_radius(18)
+                            .min_size(egui::vec2(90.0, 36.0));
+                        if ui.add(pill).clicked() {
+                            react(&code);
+                            ui.close();
+                        }
+                    }
+                });
+            });
+    });
+}
 
 /// A post as an incoming message is drawn, with its reactions under it.
 fn bubble(
@@ -243,24 +345,7 @@ fn bubble(
                         );
                     });
                 });
-            ui.horizontal_wrapped(|ui| {
-                ui.set_max_width(400.0);
-                for (code, count) in &post.reactions {
-                    if ui.button(format!("{code} {count}")).clicked() {
-                        react(code);
-                    }
-                }
-                ui.menu_button("☺+", |ui| {
-                    ui.horizontal(|ui| {
-                        for code in REACTIONS {
-                            if ui.button(code).clicked() {
-                                react(code);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-            });
+            reaction_summary(ui, palette, channel, post, &react);
         });
     });
 }

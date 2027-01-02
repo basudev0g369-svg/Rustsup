@@ -2170,6 +2170,41 @@ fn unread_chats_label(locale: crate::i18n::Locale, label: &str, count: usize) ->
     format!("{label}, {unread}")
 }
 
+/// Runs `draw` and swells what it painted as the pointer nears its middle,
+/// as a dock does. The layout itself does not move.
+pub fn swelling<R>(
+    ui: &mut egui::Ui,
+    id: egui::Id,
+    draw: impl FnOnce(&mut egui::Ui) -> (R, Rect),
+) -> R {
+    let first = ui.painter().add(egui::Shape::Noop);
+    let (out, rect) = draw(ui);
+    swelling_since(ui, id, first, rect);
+    out
+}
+
+/// Swells what has been painted since `first`, around the middle of `rect`.
+pub fn swelling_since(ui: &mut egui::Ui, id: egui::Id, first: egui::layers::ShapeIdx, rect: Rect) {
+    if cfg!(test) {
+        return;
+    }
+    let near = ui
+        .input(|input| input.pointer.hover_pos())
+        .filter(|at| rect.x_range().contains(at.x))
+        .map_or(0.0, |at| {
+            (1.0 - (at.y - rect.center().y).abs() / (rect.height() * 1.6)).max(0.0)
+        });
+    let grown = 1.0 + 0.05 * ui.ctx().animate_value_with_time(id, near, 0.09);
+    if grown > 1.001 {
+        let end = ui.painter().add(egui::Shape::Noop);
+        let center = rect.center().to_vec2();
+        let transform = egui::emath::TSTransform::new(center * (1.0 - grown), grown);
+        let layer = ui.layer_id();
+        ui.ctx()
+            .graphics_mut(|graphics| graphics.entry(layer).transform_range(first, end, transform));
+    }
+}
+
 /// How much larger a folded column's picture draws as the pointer nears it,
 /// swelling and settling like a dock's icons.
 pub fn magnification(ui: &egui::Ui, id: egui::Id, center: egui::Pos2) -> f32 {

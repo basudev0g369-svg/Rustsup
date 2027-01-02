@@ -454,6 +454,8 @@ mod tests {
 pub struct Channel {
     pub id: String,
     pub name: String,
+    /// Its profile picture on disk, once fetched.
+    pub picture: Option<PathBuf>,
 }
 
 static CHANNELS: Mutex<Option<Vec<Channel>>> = Mutex::new(None);
@@ -755,4 +757,56 @@ pub fn sending_path(name: &str) -> Option<PathBuf> {
 
 pub fn preparing(chat: &str) -> usize {
     locked(&PREPARING).iter().filter(|id| *id == chat).count()
+}
+
+/// Saves a channel's picture and shows it in the list.
+pub fn fetch_channel_picture(channel: String, address: String, dir: PathBuf) {
+    std::thread::spawn(move || {
+        let url = if address.starts_with('/') {
+            format!("https://pps.whatsapp.net{address}")
+        } else {
+            address
+        };
+        let name: String = channel
+            .chars()
+            .filter(char::is_ascii_alphanumeric)
+            .collect();
+        let file = dir.join(format!("{name}.jpg"));
+        if !file.is_file() {
+            let Ok(bytes) = download(&url) else {
+                log::warn!("could not fetch a channel picture");
+                return;
+            };
+            if std::fs::create_dir_all(&dir).is_err() || std::fs::write(&file, bytes).is_err() {
+                return;
+            }
+        }
+        if let Some(entry) = locked(&CHANNELS)
+            .as_mut()
+            .and_then(|all| all.iter_mut().find(|entry| entry.id == channel))
+        {
+            entry.picture = Some(file);
+        }
+    });
+}
+
+/// A file from WhatsApp's servers, for media the library could not fetch.
+pub fn fetch(url: &str) -> Option<Vec<u8>> {
+    download(url).ok()
+}
+
+/// Turns one picture already in memory into a sticker to send.
+pub fn sticker_from_bytes(chat: String, bytes: Vec<u8>, dir: PathBuf, ctx: egui::Context) {
+    locked(&PREPARING).push(chat.clone());
+    ctx.request_repaint();
+    std::thread::spawn(move || {
+        let made = frames(&bytes).and_then(|frames| sticker(&frames));
+        {
+            let mut preparing = locked(&PREPARING);
+            if let Some(at) = preparing.iter().position(|waiting| *waiting == chat) {
+                preparing.remove(at);
+            }
+        }
+        finish(chat, &dir, made, &ctx);
+    });
 }

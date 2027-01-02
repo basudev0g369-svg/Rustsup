@@ -9203,6 +9203,12 @@ impl App {
         // the way on the taskbar, still on the call, with the keybind working.
         let tucked_id = egui::Id::unique("call-tucked-away");
         let tucked = ctx.data(|data| data.get_temp::<bool>(tucked_id) == Some(true));
+        if crate::ui::call::is_mini(ctx)
+            && !minimized
+            && let Some(size) = size
+        {
+            crate::ui::call::follow_resize(ctx, size, maximized);
+        }
         let mini = crate::ui::call::is_mini(ctx);
         if !minimized && !mini {
             if let Some(size) = size {
@@ -9347,6 +9353,18 @@ impl App {
         // A change of colours after the window's first is revealed from the
         // middle outwards, as Omarchy does; the old palette stays until the
         // window's picture of it arrives.
+        // Buttons, ticks and your own bubbles can take the wallpaper's colour.
+        let mut palette = palette;
+        if self.settings.style.picture_colors
+            && !cfg!(test)
+            && self.account().settings.wallpaper_image.is_some()
+            && let Some(accent) = crate::wallpaper::accent(ctx)
+        {
+            palette.accent = accent;
+            palette.accent_hover = accent.lerp_to_gamma(egui::Color32::WHITE, 0.18);
+            palette.link = accent.lerp_to_gamma(egui::Color32::WHITE, 0.35);
+            palette.bubble_out = palette.bubble_in.lerp_to_gamma(accent, 0.45);
+        }
         // A vibrant window's picture misses the desktop behind it, so changes
         // to or from one switch at once.
         if self.applied_dark.is_some()

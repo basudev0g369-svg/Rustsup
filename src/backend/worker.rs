@@ -7725,21 +7725,32 @@ impl Worker {
             crate::extras::set_channels(Vec::new());
             return;
         };
+        let dir = self.dirs.media_cache_dir().join("channel-pictures");
         tokio::spawn(async move {
             let found = client.newsletter().list_subscribed().await;
             if let Err(error) = &found {
                 log::warn!("could not list channels: {error}");
             }
+            let found = found.unwrap_or_default();
             crate::extras::set_channels(
                 found
-                    .unwrap_or_default()
-                    .into_iter()
+                    .iter()
                     .map(|channel| crate::extras::Channel {
                         id: channel.jid.to_string(),
-                        name: channel.name,
+                        name: channel.name.clone(),
+                        picture: None,
                     })
                     .collect(),
             );
+            for channel in found {
+                if let Some(address) = channel.preview_url.or(channel.picture_url) {
+                    crate::extras::fetch_channel_picture(
+                        channel.jid.to_string(),
+                        address,
+                        dir.clone(),
+                    );
+                }
+            }
         });
     }
 
@@ -7826,6 +7837,16 @@ impl Worker {
                         .or_else(|| video.and_then(|video| video.jpeg_thumbnail.clone()))
                         .filter(|bytes| !bytes.is_empty())
                         .map(|bytes| bytes.to_vec().into());
+                    // Never an empty bubble, even with nothing to show.
+                    let text = if text.is_empty() && picture.is_none() {
+                        if video.is_some() {
+                            "🎬 Video".to_owned()
+                        } else {
+                            "📷 Photo".to_owned()
+                        }
+                    } else {
+                        text
+                    };
                     Some(crate::extras::Post {
                         text,
                         picture,
@@ -7853,8 +7874,22 @@ impl Worker {
                 .collect();
             images.sort_by_key(|(server_id, _)| std::cmp::Reverse(*server_id));
             for (server_id, image) in images.into_iter().take(20) {
-                let Ok(bytes) = client.download(image, channel_limits()).await else {
-                    continue;
+                let bytes = match client.download(image, channel_limits()).await {
+                    Ok(bytes) => bytes,
+                    Err(error) => {
+                        log::warn!("could not download a channel picture: {error}");
+                        // The message may carry a plain address as well.
+                        let Some(url) = image.url.clone().filter(|url| url.starts_with("https://"))
+                        else {
+                            continue;
+                        };
+                        let fetched =
+                            tokio::task::spawn_blocking(move || crate::extras::fetch(&url)).await;
+                        match fetched {
+                            Ok(Some(bytes)) => bytes,
+                            _ => continue,
+                        }
+                    }
                 };
                 if let Some(post) = posts.iter_mut().find(|post| post.id == server_id) {
                     post.picture = Some(bytes.into());

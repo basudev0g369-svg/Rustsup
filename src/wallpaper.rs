@@ -818,7 +818,12 @@ pub fn paint_blurred(
 /// The blurred picture once it has been made. The first call starts it.
 pub fn blurred(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::TextureHandle> {
     type Slot = std::sync::Arc<std::sync::Mutex<Option<egui::ColorImage>>>;
-    let id = egui::Id::unique(("blurred-wallpaper", path));
+    // A new picture is saved under the old name, so the file's own time and
+    // size tell them apart.
+    let stamp = std::fs::metadata(path)
+        .ok()
+        .map(|file| (file.modified().ok(), file.len()));
+    let id = egui::Id::unique(("blurred-wallpaper", path, stamp));
     let texture = ctx.data(|data| data.get_temp::<egui::TextureHandle>(id));
     let texture = texture.or_else(|| {
         let slot = ctx.data(|data| data.get_temp::<Slot>(id));
@@ -835,6 +840,11 @@ pub fn blurred(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::Text
                     return;
                 };
                 let small = picture.thumbnail(160, 160).blur(4.0).to_rgba8();
+                if let Some(color) = strongest(&small) {
+                    ctx.data_mut(|data| data.insert_temp(accent_id(), color));
+                } else {
+                    ctx.data_mut(|data| data.remove::<Color32>(accent_id()));
+                }
                 let size = [small.width() as usize, small.height() as usize];
                 *slot.lock().unwrap_or_else(|p| p.into_inner()) =
                     Some(egui::ColorImage::from_rgba_unmultiplied(size, &small));
@@ -848,4 +858,64 @@ pub fn blurred(ctx: &egui::Context, path: &std::path::Path) -> Option<egui::Text
         Some(texture)
     });
     texture
+}
+
+fn accent_id() -> egui::Id {
+    egui::Id::unique("wallpaper-accent")
+}
+
+/// The colour that stands out in the wallpaper, once its picture has been
+/// read.
+pub fn accent(ctx: &egui::Context) -> Option<Color32> {
+    ctx.data(|data| data.get_temp::<Color32>(accent_id()))
+}
+
+/// The strongest hue of a picture, made bright enough to use for buttons.
+fn strongest(picture: &image::RgbaImage) -> Option<Color32> {
+    let mut hues = [(0.0f32, [0.0f32; 3]); 24];
+    for pixel in picture.pixels() {
+        let [r, g, b, _] = pixel.0.map(|c| f32::from(c) / 255.0);
+        let (high, low) = (r.max(g).max(b), r.min(g).min(b));
+        let spread = high - low;
+        if spread < 0.12 || high < 0.2 {
+            continue;
+        }
+        let hue = if high == r {
+            ((g - b) / spread).rem_euclid(6.0)
+        } else if high == g {
+            (b - r) / spread + 2.0
+        } else {
+            (r - g) / spread + 4.0
+        };
+        let bucket = &mut hues[(hue * 4.0) as usize % 24];
+        let weight = spread * high;
+        bucket.0 += weight;
+        for (sum, channel) in bucket.1.iter_mut().zip([r, g, b]) {
+            *sum += channel * weight;
+        }
+    }
+    let (weight, sums) = hues.into_iter().max_by(|a, b| a.0.total_cmp(&b.0))?;
+    if weight <= 0.0 {
+        return None;
+    }
+    let color = sums.map(|sum| sum / weight);
+    let high = color.into_iter().fold(0.01, f32::max);
+    let [r, g, b] = color.map(|c| (c / high * 225.0) as u8);
+    Some(Color32::from_rgb(r, g, b))
+}
+
+#[cfg(test)]
+mod accent_tests {
+    #[test]
+    fn a_pink_picture_gives_a_pink_accent() {
+        let picture = image::RgbaImage::from_fn(20, 20, |x, _| {
+            if x < 14 {
+                image::Rgba([200, 60, 150, 255])
+            } else {
+                image::Rgba([40, 40, 40, 255])
+            }
+        });
+        let color = super::strongest(&picture).unwrap();
+        assert!(color.r() > color.g() && color.b() > color.g());
+    }
 }

@@ -1183,13 +1183,27 @@ const KAOMOJI: &[&str] = &[
 fn emoji_or_kaomoji(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
     let id = egui::Id::unique("show-kaomoji");
     let mut kaomoji = ui.data(|data| data.get_temp::<bool>(id).unwrap_or(false));
+    let mixing_id = egui::Id::unique("show-emoji-mix");
+    let mut mixing = ui.data(|data| data.get_temp::<bool>(mixing_id).unwrap_or(false));
     // Tests of the emoji grid expect it to have the whole tab.
     if !cfg!(test) {
         ui.horizontal(|ui| {
-            ui.selectable_value(&mut kaomoji, false, "Emoji");
-            ui.selectable_value(&mut kaomoji, true, "Kaomoji");
+            if ui.selectable_label(!kaomoji && !mixing, "Emoji").clicked() {
+                (kaomoji, mixing) = (false, false);
+            }
+            if ui.selectable_label(kaomoji, "Kaomoji").clicked() {
+                (kaomoji, mixing) = (true, false);
+            }
+            if ui.selectable_label(mixing, "Mix").clicked() {
+                (kaomoji, mixing) = (false, true);
+            }
         });
+        ui.data_mut(|data| data.insert_temp(mixing_id, mixing));
         ui.data_mut(|data| data.insert_temp(id, kaomoji));
+    }
+    if mixing {
+        mix_tab(app, ui, palette);
+        return;
     }
     if !kaomoji {
         emoji_tab(app, ui, palette);
@@ -1207,6 +1221,78 @@ fn emoji_or_kaomoji(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
                 }
             });
         });
+}
+
+/// Pick two emoji and send what Google's kitchen makes of them.
+fn mix_tab(app: &mut App, ui: &mut egui::Ui, palette: &Palette) {
+    use crate::kitchen::{CHOICES, Mix, mix};
+    let id = egui::Id::unique("emoji-mix-pair");
+    let mut pair = ui.data(|data| data.get_temp::<[usize; 2]>(id).unwrap_or([0, 5]));
+    let slot_id = id.with("slot");
+    let mut slot = ui.data(|data| data.get_temp::<usize>(slot_id).unwrap_or(0));
+    ui.horizontal(|ui| {
+        for index in 0..2 {
+            let text = egui::RichText::new(CHOICES[pair[index]]).size(28.0);
+            if ui.selectable_label(slot == index, text).clicked() {
+                slot = index;
+            }
+            if index == 0 {
+                ui.label("+");
+            }
+        }
+    });
+    let result = mix(CHOICES[pair[0]], CHOICES[pair[1]], ui.ctx());
+    ui.vertical_centered(|ui| match result {
+        Mix::Working => {
+            ui.add_space(30.0);
+            ui.spinner();
+            ui.add_space(30.0);
+        }
+        Mix::Missing => {
+            ui.add_space(20.0);
+            theme::text(
+                ui,
+                "Google has no mix for this pair",
+                theme::regular(13.0),
+                palette.secondary,
+            );
+            ui.add_space(20.0);
+        }
+        Mix::Ready(bytes) => {
+            let uri = format!("bytes://mix-{}-{}.png", pair[0], pair[1]);
+            ui.ctx().include_bytes(uri.clone(), bytes.to_vec());
+            ui.add(egui::Image::new(uri).fit_to_exact_size(vec2(110.0, 110.0)));
+            if ui.button("Send as sticker").clicked()
+                && let Some(chat) = app.open_chat.clone()
+            {
+                crate::extras::sticker_from_bytes(
+                    chat,
+                    bytes.to_vec(),
+                    made_dir(app),
+                    ui.ctx().clone(),
+                );
+                app.actions.push(Action::ClosePicker);
+            }
+        }
+    });
+    ui.separator();
+    egui::ScrollArea::vertical()
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                for (index, emoji) in CHOICES.iter().enumerate() {
+                    let text = egui::RichText::new(*emoji).size(22.0);
+                    if ui.button(text).clicked() {
+                        pair[slot] = index;
+                        slot = 1 - slot;
+                    }
+                }
+            });
+        });
+    ui.data_mut(|data| {
+        data.insert_temp(id, pair);
+        data.insert_temp(slot_id, slot);
+    });
 }
 
 fn made_dir(app: &App) -> std::path::PathBuf {

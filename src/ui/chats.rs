@@ -2056,6 +2056,14 @@ fn spring_load(app: &mut App, ui: &egui::Ui, chat: &ChatId, row: Rect, card: (Re
 
 /// A chat's row, mirrored when the interface reads right to left.
 fn row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
+    widgets::swelling(ui, egui::Id::unique(("swell", &chat.id)), |ui| {
+        let response = flat_row(app, ui, chat);
+        let rect = response.rect;
+        (response, rect)
+    })
+}
+
+fn flat_row(app: &mut App, ui: &mut egui::Ui, chat: &Chat) -> egui::Response {
     let rtl = app.locale.rtl();
     super::mirror::mirrored(ui, rtl, |ui| row_ltr(app, ui, chat))
 }

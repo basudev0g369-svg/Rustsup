@@ -246,7 +246,8 @@ fn main_view(app: &mut App, ui: &mut egui::Ui, list_only: bool) {
     if background_behind_panels(app) {
         // Painted first, so the panels and the conversation lie over it.
         // The conversation draws it sharp again over its own part.
-        let rect = ui.max_rect();
+        // Only what the panels above have left, or it would cover them.
+        let rect = ui.available_rect_before_wrap();
         let style = app.settings.style;
         let mut look = app.wallpaper();
         if style.panel_effect == crate::style::PanelEffect::Tinted {

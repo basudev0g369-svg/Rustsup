@@ -67,6 +67,8 @@ pub struct Style {
     #[serde(default)]
     pub version: u8,
     pub clock: Clock,
+    /// Accent colours taken from the wallpaper picture.
+    pub picture_colors: bool,
     pub ring: crate::call_tones::Ring,
     pub mute_sounds: bool,
     pub mute_key: crate::hotkey::Bind,
@@ -135,6 +137,7 @@ impl Default for Style {
             large_link_banners: true,
             version: VERSION,
             clock: Clock::Twelve,
+            picture_colors: true,
             ring: Default::default(),
             mute_sounds: true,
             mute_key: Default::default(),
@@ -180,7 +183,7 @@ impl Style {
     /// A side panel's fill, see-through when the background runs behind it.
     pub fn panel_fill(&self, color: Color32) -> Color32 {
         if self.behind_sidebar {
-            color.gamma_multiply(unit(self.panel_opacity).max(0.2))
+            color.gamma_multiply(unit(self.panel_opacity))
         } else {
             color
         }
@@ -440,7 +443,7 @@ pub fn glass(ctx: &egui::Context, rect: Rect, radius: f32, color: Color32) -> Op
     layers.push(Shape::rect_filled(
         rect,
         radius,
-        color.gamma_multiply(unit(scene.tint).clamp(0.3, 0.9)),
+        color.gamma_multiply(unit(scene.tint)),
     ));
     let edge = if scene.liquid { 60 } else { 26 };
     layers.push(Shape::rect_stroke(

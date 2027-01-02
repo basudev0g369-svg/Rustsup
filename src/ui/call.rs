@@ -107,6 +107,22 @@ pub fn show(app: &mut App, ctx: &egui::Context) {
         app.call_surface_raise = false;
         ctx.move_to_top(response.response.layer_id);
     }
+    if call.phase == CallPhase::Incoming && !cfg!(test) {
+        egui::Area::new(egui::Id::unique("open-rustsup-from-call"))
+            .order(egui::Order::Tooltip)
+            .anchor(egui::Align2::CENTER_TOP, vec2(0.0, 16.0))
+            .show(ctx, |ui| {
+                let button = egui::Button::new(
+                    egui::RichText::new("Open Rustsup and keep ringing").color(Color32::WHITE),
+                )
+                .fill(Color32::from_rgb(43, 45, 49))
+                .corner_radius(16)
+                .min_size(vec2(240.0, 34.0));
+                if ui.add(button).clicked() {
+                    app.call_surface_hidden = true;
+                }
+            });
+    }
 }
 
 fn mini_id() -> egui::Id {
@@ -135,6 +151,7 @@ pub fn enter_mini(ctx: &egui::Context) {
         .data(|data| data.get_temp::<(egui::Vec2, bool)>(size_id()))
         .unwrap_or((vec2(1100.0, 720.0), false));
     ctx.data_mut(|data| data.insert_temp(mini_id(), full));
+    ctx.data_mut(|data| data.insert_temp(shrunk_id(), false));
     for command in [
         Command::Maximized(false),
         Command::MinInnerSize(vec2(300.0, 190.0)),
@@ -143,6 +160,28 @@ pub fn enter_mini(ctx: &egui::Context) {
         Command::Focus,
     ] {
         ctx.send_viewport_cmd(command);
+    }
+}
+
+fn shrunk_id() -> egui::Id {
+    egui::Id::unique("mini-call-shrunk")
+}
+
+/// Leaves the small layout when the reader maximises or enlarges the window,
+/// keeping the size they chose.
+pub fn follow_resize(ctx: &egui::Context, size: egui::Vec2, maximized: bool) {
+    let small = size.x <= 420.0 && size.y <= 300.0;
+    let shrunk = ctx.data(|data| data.get_temp::<bool>(shrunk_id()) == Some(true));
+    if small && !maximized {
+        ctx.data_mut(|data| data.insert_temp(shrunk_id(), true));
+    } else if shrunk && (maximized || size.x > 520.0 || size.y > 380.0) {
+        ctx.data_mut(|data| data.remove_temp::<(egui::Vec2, bool)>(mini_id()));
+        for command in [
+            egui::ViewportCommand::WindowLevel(egui::WindowLevel::Normal),
+            egui::ViewportCommand::MinInnerSize(vec2(400.0, 300.0)),
+        ] {
+            ctx.send_viewport_cmd(command);
+        }
     }
 }
 
@@ -191,6 +230,36 @@ pub fn mini(app: &mut App, ui: &mut egui::Ui) {
         theme::text(ui, &name, theme::semibold(14.0), palette.text);
         theme::text(ui, &status, theme::regular(12.0), palette.secondary);
         ui.add_space(10.0);
+        if call.phase == CallPhase::Incoming {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.add_space(((ui.available_width() - (3.0 * CONTROL + 32.0)) / 2.0).max(0.0));
+                let green = Color32::from_rgb(35, 165, 90);
+                if control(ui, Icon::Phone, green, Color32::WHITE, "Accept", true).clicked() {
+                    leave_mini(ui.ctx());
+                    app.actions.push(Action::AnswerCall);
+                }
+                let fill = palette.surface_active;
+                if control(
+                    ui,
+                    Icon::ExternalLink,
+                    fill,
+                    palette.text,
+                    "Open Rustsup",
+                    true,
+                )
+                .clicked()
+                {
+                    app.call_surface_hidden = true;
+                    leave_mini(ui.ctx());
+                }
+                let red = palette.danger;
+                if control(ui, Icon::PhoneOff, red, Color32::WHITE, "Decline", true).clicked() {
+                    app.actions.push(Action::DeclineCall);
+                }
+            });
+            return;
+        }
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 16.0;
             ui.add_space(((ui.available_width() - (3.0 * CONTROL + 32.0)) / 2.0).max(0.0));
@@ -249,6 +318,62 @@ fn dark(mut palette: Palette) -> Palette {
     palette
 }
 
+/// A ringing call while you carry on reading: who it is, and what to do.
+fn incoming_card(app: &mut App, ctx: &egui::Context) {
+    let Some(call) = app.call.clone() else {
+        return;
+    };
+    let palette = dark(app.palette);
+    let name = app.call_name();
+    let picture = app.call_avatar();
+    egui::Area::new(egui::Id::unique("incoming-card"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::RIGHT_TOP, vec2(-14.0, 14.0))
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(palette.window)
+                .corner_radius(18)
+                .stroke(egui::Stroke::new(1.0, Color32::from_white_alpha(50)))
+                .inner_margin(14)
+                .show(ui, |ui| {
+                    ui.set_width(280.0);
+                    ui.horizontal(|ui| {
+                        let face = picture.as_deref();
+                        widgets::avatar(ui, &palette, &name, &call.chat, 44.0, face);
+                        ui.vertical(|ui| {
+                            theme::text(ui, &name, theme::semibold(14.0), palette.text);
+                            let kind = if call.video {
+                                "Incoming video call"
+                            } else {
+                                "Incoming voice call"
+                            };
+                            theme::text(ui, kind, theme::regular(12.0), palette.secondary);
+                        });
+                    });
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        let green = Color32::from_rgb(35, 165, 90);
+                        let button = |text: &str, fill: Color32| {
+                            egui::Button::new(egui::RichText::new(text).color(Color32::WHITE))
+                                .fill(fill)
+                                .corner_radius(14)
+                                .min_size(vec2(84.0, 32.0))
+                        };
+                        if ui.add(button("Accept", green)).clicked() {
+                            app.call_surface_hidden = false;
+                            app.actions.push(Action::AnswerCall);
+                        }
+                        if ui.add(button("Decline", palette.danger)).clicked() {
+                            app.actions.push(Action::DeclineCall);
+                        }
+                        if ui.add(button("Show", palette.surface_active)).clicked() {
+                            app.call_surface_hidden = false;
+                        }
+                    });
+                });
+        });
+}
+
 /// The strip a call keeps at the bottom of the window while the reader is
 /// elsewhere: who is on it, how long it has been up, and the way back.
 pub fn strip(app: &mut App, ui: &mut egui::Ui) {
@@ -256,6 +381,11 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
         return;
     };
     if !app.call_surface_hidden {
+        return;
+    }
+    // A ringing call that was set aside waits in a card with its answers.
+    if call.phase == CallPhase::Incoming && !cfg!(test) {
+        incoming_card(app, ui.ctx());
         return;
     }
     let palette = app.palette;
@@ -267,6 +397,8 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
         .frame(
             Frame::new()
                 .fill(palette.accent)
+                .corner_radius(if cfg!(test) { 0 } else { 16 })
+                .outer_margin(if cfg!(test) { 0 } else { 6 })
                 .inner_margin(Margin::symmetric(14, 8)),
         )
         .show(ui, |ui| {
@@ -307,6 +439,17 @@ pub fn strip(app: &mut App, ui: &mut egui::Ui) {
                         );
                         if hangup_response.clicked() {
                             hangup_clicked = true;
+                        }
+                        if call.phase.is_connected() && !cfg!(test) {
+                            let (icon, tip) = if call.muted {
+                                (Icon::MicOff, "Unmute")
+                            } else {
+                                (Icon::Mic, "Mute")
+                            };
+                            let color = palette.on_accent;
+                            if theme::icon_button(ui, icon, 16.0, color, color, tip).clicked() {
+                                app.actions.push(Action::SetCallMuted(!call.muted));
+                            }
                         }
                         let back = gettext(locale, "Return to the call").into_owned();
                         let pill_id = ui.scope_id().with("return-to-call-pill");
